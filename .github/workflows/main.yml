@@ -11,22 +11,18 @@ jobs:
       - name: Checkout repo
         uses: actions/checkout@v4
 
-      - name: Download APK from Google Drive
+      - name: Download APK and Inspect Metadata
         run: |
           pip install -q gdown UnityPy
           gdown 1Fieh976vrApGH2xCjPYqIOaNApz4p5oD -O granny-legacy.apk
-          ls -lh granny-legacy.apk
-
-      - name: Inspect Unity Project & Scripts
-        run: |
           unzip -q granny-legacy.apk -d apk_unpacked
           python3 -c '
-          import UnityPy, glob
+          import UnityPy
           env = UnityPy.load("apk_unpacked/assets/bin/Data/globalgamemanagers")
           for obj in env.objects:
               if obj.type.name == "BuildSettings":
                   data = obj.read()
-                  print("=== UNITY VERSION ===", data.m_Version)
-                  print("=== SCENES ===", list(data.scenes))
+                  print("UNITY_VERSION:", data.m_Version)
+                  print("SCENES:", list(data.scenes))
           '
-          strings apk_unpacked/lib/arm64-v8a/libil2cpp.so | grep -E "Player|Crouch|Pickup|Drop|Pause|Options|Visual|FOV|FieldOfView|Crosshair|Trophy|Legacy" | sort -u | head -n 80
+          ls -la apk_unpacked/lib/
