@@ -47,20 +47,21 @@ jobs:
           EOF
           dotnet build GrannyLegacyKBM.csproj -c Release -o out_mod
 
-      - name: Download Base APK & LemonLoader Release
+      - name: Extract Real MelonLoader Payload
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           pip install -q gdown
           gdown 1Fieh976vrApGH2xCjPYqIOaNApz4p5oD -O base.apk
           gh release download --pattern "*" -R LemonLoader/MelonLoader
-          mkdir -p melon_data
-          for z in *.zip *.apk; do
-            if [ "$z" != "base.apk" ]; then
-              unzip -q -o "$z" -d melon_data || true
-            fi
+          mkdir -p inst_ext melon_data
+          unzip -q -o com.lavagang.melonloader.installer.apk -d inst_ext
+          find inst_ext/assets -maxdepth 4
+          for inner in $(find inst_ext/assets -type f \( -name "*.zip" -o -name "*.7z" -o -name "*.tar*" \)); do
+            unzip -q -o "$inner" -d melon_data || true
           done
-          rm -f melon_data/classes*.dex
+          cp -rn inst_ext/assets/* melon_data/ || true
+          find melon_data -maxdepth 4
 
       - name: Patch APK & Sign
         run: |
@@ -69,7 +70,8 @@ jobs:
           cp out_mod/GrannyLegacyKBM.dll patch_dir/assets/MelonLoader/Mods/GrannyLegacyKBM.dll
           find melon_data -type d -name "MelonLoader" -exec cp -rn {} patch_dir/assets/ \; || true
           mkdir -p patch_dir/lib/arm64-v8a
-          find melon_data -path "*arm64-v8a*" -name "*.so" -exec cp -f {} patch_dir/lib/arm64-v8a/ \;
+          find melon_data -path "*arm64*" -name "*.so" -exec cp -f {} patch_dir/lib/arm64-v8a/ \; || true
+          ls -la patch_dir/lib/arm64-v8a/
           python3 -c '
           import glob, os
           sos = [os.path.basename(x)[3:-3] for x in glob.glob("patch_dir/lib/arm64-v8a/lib*.so")]
@@ -89,15 +91,16 @@ jobs:
                   if val < 1:
                       out[-1] = "    .locals 1"
                   for lib in sos:
-                      if lib not in ["main", "unity", "il2cpp"]:
-                          out.append(f"    const-string v0, \"{lib}\"")
-                          out.append("    invoke-static {v0}, Ljava/lang/System;->loadLibrary(Ljava/lang/String;)V")
+                      out.append(f"    const-string v0, \"{lib}\"")
+                      out.append("    invoke-static {v0}, Ljava/lang/System;->loadLibrary(Ljava/lang/String;)V")
                   injected = True
           with open(upa, "w") as f:
               f.write("\n".join(out) + "\n")
           '
           apktool b decoded_apk -o temp_rebuilt.apk
-          unzip -q -o temp_rebuilt.apk "classes*.dex" -d patch_dir/
+          mkdir -p rebuilt_ext
+          unzip -q -o temp_rebuilt.apk -d rebuilt_ext
+          cp -f rebuilt_ext/classes*.dex patch_dir/
           EXISTING_DEX=$(ls patch_dir/classes*.dex | wc -l)
           NEXT_DEX=$((EXISTING_DEX + 1))
           for d in $(find melon_data -name "*.dex"); do
@@ -107,7 +110,9 @@ jobs:
           cp base.apk unsigned.apk
           zip -q -d unsigned.apk "META-INF/*" "classes*.dex" || true
           cd patch_dir
-          zip -q -0 -r ../unsigned.apk lib/
+          if [ "$(ls -A lib/arm64-v8a)" ]; then
+            zip -q -0 -r ../unsigned.apk lib/
+          fi
           zip -q -r ../unsigned.apk assets/ classes*.dex
           cd ..
           zipalign -p -f 4 unsigned.apk aligned.apk
