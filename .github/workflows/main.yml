@@ -18,17 +18,18 @@ jobs:
 
       - name: Compile ModMain.cs
         run: |
+          dotnet nuget add source https://bepinex.dev -n BepInEx
           cat << 'EOF' > GrannyLegacyKBM.csproj
           <Project Sdk="Microsoft.NET.Sdk">
             <PropertyGroup>
-              <TargetFramework>netstandard2.1</TargetFramework>
+              <TargetFramework>net48</TargetFramework>
               <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
               <LangVersion>latest</LangVersion>
             </PropertyGroup>
             <ItemGroup>
               <PackageReference Include="LavaGang.MelonLoader" Version="0.6.1" />
               <PackageReference Include="UnityEngine.Modules" Version="2021.3.30" IncludeAssets="compile" />
-              <PackageReference Include="Unity.ugui" Version="1.0.0" IncludeAssets="compile" />
+              <PackageReference Include="BepInEx.GameLibs.UnityEngine.UI" Version="2021.3.30" IncludeAssets="compile" />
             </ItemGroup>
           </Project>
           EOF
