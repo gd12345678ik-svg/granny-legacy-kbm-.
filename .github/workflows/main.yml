@@ -16,15 +16,6 @@ jobs:
         with:
           dotnet-version: '6.0.x'
 
-      - name: Download APK & Generate Dummy DLLs
-        run: |
-          pip install -q gdown
-          gdown 1Fieh976vrApGH2xCjPYqIOaNApz4p5oD -O granny-legacy.apk
-          unzip -q granny-legacy.apk -d apk_unpacked
-          dotnet tool install -g Cpp2IL
-          export PATH="$PATH:$HOME/.dotnet/tools"
-          cpp2il --game-path apk_unpacked --just-give-me-dlls-asap-dammit --output-root dummy_dlls
-
       - name: Compile ModMain.cs
         run: |
           cat << 'EOF' > GrannyLegacyKBM.csproj
@@ -36,7 +27,7 @@ jobs:
             </PropertyGroup>
             <ItemGroup>
               <PackageReference Include="LavaGang.MelonLoader" Version="0.6.1" />
-              <Reference Include="dummy_dlls/*.dll" />
+              <PackageReference Include="UnityEngine.Modules" Version="2021.3.30" IncludeAssets="compile" />
             </ItemGroup>
           </Project>
           EOF
