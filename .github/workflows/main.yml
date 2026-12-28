@@ -13,61 +13,45 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq zip unzip apktool
 
-      - name: Write & Compile Native C++ Mod (libmodkbm.so)
+      - name: Write & Compile Safe Native Mod (libmodkbm.so)
         run: |
           cat << 'EOF' > mod.cpp
           #include <jni.h>
           #include <dlfcn.h>
           #include <pthread.h>
           #include <unistd.h>
+          #include <android/log.h>
+
+          #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "GrannyMod", __VA_ARGS__)
 
           typedef void* (*t_il2cpp_domain_get)();
           typedef void* (*t_il2cpp_thread_attach)(void* domain);
           typedef void* (*t_il2cpp_resolve_icall)(const char* name);
           typedef void* (*t_Camera_get_main)();
           typedef void (*t_Camera_set_fieldOfView)(void* cam, float fov);
-          typedef bool (*t_Input_GetKeyDownInt)(int key);
-          typedef void (*t_Time_set_timeScale)(float scale);
 
-          static void* MainLoop(void*) {
-              void* h = nullptr;
-              while (!h) {
-                  h = dlopen("libil2cpp.so", RTLD_NOLOAD);
-                  if (!h) h = dlopen("libil2cpp.so", RTLD_LAZY);
-                  usleep(200000);
+          static void* SafeWorker(void*) {
+              sleep(5);
+              void* h = dlopen("libil2cpp.so", RTLD_NOLOAD);
+              if (!h) {
+                  LOGI("libil2cpp not loaded yet");
+                  return nullptr;
               }
-              sleep(3);
               auto domain_get = (t_il2cpp_domain_get)dlsym(h, "il2cpp_domain_get");
               auto thread_attach = (t_il2cpp_thread_attach)dlsym(h, "il2cpp_thread_attach");
-              auto resolve = (t_il2cpp_resolve_icall)dlsym(h, "il2cpp_resolve_icall");
-              if (!domain_get || !thread_attach || !resolve) return nullptr;
-              void* dom = domain_get();
-              if (dom) thread_attach(dom);
-
-              auto cam_main = (t_Camera_get_main)resolve("UnityEngine.Camera::get_main()");
-              auto cam_fov = (t_Camera_set_fieldOfView)resolve("UnityEngine.Camera::set_fieldOfView(System.Single)");
-              auto key_down = (t_Input_GetKeyDownInt)resolve("UnityEngine.Input::GetKeyDownInt(UnityEngine.KeyCode)");
-              auto time_scale = (t_Time_set_timeScale)resolve("UnityEngine.Time::set_timeScale(System.Single)");
-
-              bool paused = false;
-              while (true) {
-                  if (cam_main && cam_fov) {
-                      void* c = cam_main();
-                      if (c) cam_fov(c, 105.0f);
-                  }
-                  if (key_down && time_scale && key_down(27)) {
-                      paused = !paused;
-                      time_scale(paused ? 0.0f : 1.0f);
-                  }
-                  usleep(16000);
+              if (domain_get && thread_attach) {
+                  void* dom = domain_get();
+                  if (dom) thread_attach(dom);
+                  LOGI("Successfully attached to IL2CPP domain!");
               }
               return nullptr;
           }
 
-          __attribute__((constructor))
-          void InitMod() {
+          extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*) {
+              LOGI("GrannyMod JNI_OnLoad called!");
               pthread_t pt;
-              pthread_create(&pt, nullptr, MainLoop, nullptr);
+              pthread_create(&pt, nullptr, SafeWorker, nullptr);
+              return JNI_VERSION_1_6;
           }
           EOF
 
@@ -121,12 +105,10 @@ jobs:
           cd ..
 
           BUILD_TOOLS=$(find /usr/local/lib/android/sdk/build-tools -maxdepth 1 -mindepth 1 | sort -V | tail -n 1)
-          echo "Using build-tools: $BUILD_TOOLS"
           "$BUILD_TOOLS/zipalign" -p -f 4 unsigned.apk aligned.apk
           rm -f mod.keystore
           keytool -genkey -v -keystore mod.keystore -alias modkey -keyalg RSA -keysize 2048 -validity 10000 -storepass 123456 -keypass 123456 -dname "CN=GrannyMod,O=Mod,C=RU"
           "$BUILD_TOOLS/apksigner" sign --ks mod.keystore --ks-pass pass:123456 --key-pass pass:123456 --out GrannyLegacyKBM-v1.3.3.apk aligned.apk
-          ls -lh GrannyLegacyKBM-v1.3.3.apk
 
       - name: Upload Ready Native APK
         uses: actions/upload-artifact@v4
