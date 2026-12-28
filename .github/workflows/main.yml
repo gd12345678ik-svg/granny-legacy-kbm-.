@@ -13,29 +13,20 @@ jobs:
 
       - name: Download APK from Google Drive
         run: |
-          pip install -q gdown
+          pip install -q gdown UnityPy
           gdown 1Fieh976vrApGH2xCjPYqIOaNApz4p5oD -O granny-legacy.apk
           ls -lh granny-legacy.apk
 
-      - name: Download AssetRipper and Unpack
+      - name: Inspect Unity Project & Scripts
         run: |
+          unzip -q granny-legacy.apk -d apk_unpacked
           python3 -c '
-          import urllib.request, json
-          api = "https://github.com" + "/repos/AssetRipper/AssetRipper/releases/latest"
-          req = urllib.request.Request(api, headers={"User-Agent": "Mozilla/5.0"})
-          data = json.loads(urllib.request.urlopen(req).read().decode())
-          for asset in data.get("assets", []):
-              if "linux_x64.zip" in asset["name"].lower():
-                  print("Downloading:", asset["name"])
-                  urllib.request.urlretrieve(asset["browser_download_url"], "ar.zip")
-                  break
+          import UnityPy, glob
+          env = UnityPy.load("apk_unpacked/assets/bin/Data/globalgamemanagers")
+          for obj in env.objects:
+              if obj.type.name == "BuildSettings":
+                  data = obj.read()
+                  print("=== UNITY VERSION ===", data.m_Version)
+                  print("=== SCENES ===", list(data.scenes))
           '
-          unzip -q ar.zip -d ar
-          chmod +x ar/AssetRipper*
-          ./ar/AssetRipper* granny-legacy.apk -o ExportedProject --quit || true
-          echo "=== UNITY VERSION ==="
-          cat ExportedProject/ProjectSettings/ProjectVersion.txt || true
-          echo "=== SCENES ==="
-          find ExportedProject/Assets -name "*.unity" || true
-          echo "=== PLAYER SCRIPTS ==="
-          find ExportedProject/Assets/Scripts -maxdepth 3 -name "*.cs" | head -n 60 || true
+          strings apk_unpacked/lib/arm64-v8a/libil2cpp.so | grep -E "Player|Crouch|Pickup|Drop|Pause|Options|Visual|FOV|FieldOfView|Crosshair|Trophy|Legacy" | sort -u | head -n 80
