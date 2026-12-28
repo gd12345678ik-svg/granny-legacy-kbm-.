@@ -16,10 +16,10 @@ jobs:
         with:
           dotnet-version: '6.0.x'
 
-      - name: Install Zip & Signing Tools
+      - name: Install Tools
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq zip unzip zipalign apksigner
+          sudo apt-get install -y -qq zip unzip zipalign apksigner default-jre-headless
 
       - name: Compile GrannyLegacyKBM.dll
         run: |
@@ -47,7 +47,7 @@ jobs:
           EOF
           dotnet build GrannyLegacyKBM.csproj -c Release -o out_mod
 
-      - name: Download Base APK & MelonLoader Data
+      - name: Download Base APK, MelonLoader & Baksmali
         run: |
           pip install -q gdown
           gdown 1Fieh976vrApGH2xCjPYqIOaNApz4p5oD -O base.apk
@@ -55,20 +55,80 @@ jobs:
           g2="/LemonLoader/MelonLoader/releases/download/0.6.5.1/melon_data.zip"
           wget -q "${g1}${g2}" -O melon_data.zip
           unzip -q melon_data.zip -d melon_data
+          ls -la melon_data/
+          find melon_data -maxdepth 4
 
-      - name: Patch APK Directly & Sign
+      - name: Hook UnityPlayerActivity in Smali & Sign APK
         run: |
+          # Скачиваем актуальный baksmali/smali
+          python3 -c '
+          import urllib.request
+          b_url = "https://bitbucket.org"
+          s_url = "https://bitbucket.org"
+          urllib.request.urlretrieve(b_url, "baksmali.jar")
+          urllib.request.urlretrieve(s_url, "smali.jar")
+          '
           cp base.apk unsigned.apk
           zip -q -d unsigned.apk "META-INF/*" || true
+
+          # Извлекаем classes.dex из base.apk и ищем UnityPlayerActivity
+          unzip -q base.apk "classes*.dex" -d dex_orig
+          for f in dex_orig/classes*.dex; do
+            bn=$(basename "$f" .dex)
+            java -jar baksmali.jar d "$f" -o "smali_$bn"
+          done
+
+          # Находим главный класс UnityPlayerActivity и вшиваем загрузку нативной библиотеки MelonLoader/Bootstrap
+          UPA=$(find smali_* -name "UnityPlayerActivity.smali" | head -n 1)
+          echo "Found UnityPlayerActivity: $UPA"
+
+          # Проверяем какие .so есть в melon_data
+          find melon_data -name "*.so"
+
+          # Вшиваем вызов загрузчика в onCreate перед super.onCreate
+          python3 -c '
+          import glob, os
+          upa = glob.glob("smali_*/**/UnityPlayerActivity.smali", recursive=True)[0]
+          with open(upa, "r") as f:
+              txt = f.read()
+          hook = """    const-string v0, "Bootstrap"
+    invoke-static {v0}, Ljava/lang/System;->loadLibrary(Ljava/lang/String;)V
+"""
+          txt = txt.replace(".method protected onCreate(Landroid/os/Bundle;)V\n    .locals ", ".method protected onCreate(Landroid/os/Bundle;)V\n    .locals ")
+          lines = txt.splitlines()
+          out = []
+          in_oncreate = False
+          injected = False
+          for line in lines:
+              out.append(line)
+              if ".method protected onCreate(Landroid/os/Bundle;)V" in line:
+                  in_oncreate = True
+              elif in_oncreate and not injected and line.strip().startswith(".locals"):
+                  val = int(line.strip().split()[1])
+                  if val < 1:
+                      out[-1] = "    .locals 1"
+                  out.append("    const-string v0, \"Bootstrap\"")
+                  out.append("    invoke-static {v0}, Ljava/lang/System;->loadLibrary(Ljava/lang/String;)V")
+                  injected = True
+          with open(upa, "w") as f:
+              f.write("\n".join(out) + "\n")
+          print("Injected Bootstrap hook:", injected)
+          '
 
           mkdir -p patch_dir/assets/MelonLoader/Mods
           cp out_mod/GrannyLegacyKBM.dll patch_dir/assets/MelonLoader/Mods/GrannyLegacyKBM.dll
           cp -rn melon_data/assets/* patch_dir/assets/ || true
 
           mkdir -p patch_dir/lib/arm64-v8a
-          cp -rn melon_data/lib/arm64-v8a/* patch_dir/lib/arm64-v8a/ || true
+          find melon_data -path "*arm64-v8a*" -name "*.so" -exec cp {} patch_dir/lib/arm64-v8a/ \;
 
-          EXISTING_DEX=$(unzip -Z1 base.apk | grep -c "^classes.*\.dex$" || true)
+          # Пересобираем пропатченный classes.dex
+          for d in smali_classes*; do
+            bn=${d#smali_}
+            java -jar smali.jar a "$d" -o "patch_dir/${bn}.dex"
+          done
+
+          EXISTING_DEX=$(ls dex_orig/classes*.dex | wc -l)
           NEXT_DEX=$((EXISTING_DEX + 1))
           for d in $(find melon_data -name "*.dex"); do
             cp "$d" "patch_dir/classes${NEXT_DEX}.dex"
