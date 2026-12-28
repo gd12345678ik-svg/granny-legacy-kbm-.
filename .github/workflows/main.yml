@@ -16,23 +16,17 @@ jobs:
         with:
           dotnet-version: '6.0.x'
 
-      - name: Download Base APK & MelonLoader Libs
+      - name: Download APK & Generate Dummy DLLs
         run: |
           pip install -q gdown
           gdown 1Fieh976vrApGH2xCjPYqIOaNApz4p5oD -O granny-legacy.apk
           unzip -q granny-legacy.apk -d apk_unpacked
-          mkdir -p refs
-          wget -q https://github.com -O ml.zip
-          unzip -q ml.zip -d ml_dir
-          cp ml_dir/MelonLoader/net6/MelonLoader.dll refs/ || cp ml_dir/MelonLoader/Managed/MelonLoader.dll refs/
-
-      - name: Generate Dummy Unity DLLs from APK & Compile ModMain.cs
-        run: |
-          wget -q https://github.com -O cpp2il.zip || true
-          dotnet tool install -g Cpp2IL || true
+          dotnet tool install -g Cpp2IL
           export PATH="$PATH:$HOME/.dotnet/tools"
-          cpp2il --game-path apk_unpacked --just-give-me-dlls-asap-dammit --output-root dummy_dlls || true
-          ls -la dummy_dlls/ || true
+          cpp2il --game-path apk_unpacked --just-give-me-dlls-asap-dammit --output-root dummy_dlls
+
+      - name: Compile ModMain.cs
+        run: |
           cat << 'EOF' > GrannyLegacyKBM.csproj
           <Project Sdk="Microsoft.NET.Sdk">
             <PropertyGroup>
@@ -41,16 +35,16 @@ jobs:
               <LangVersion>latest</LangVersion>
             </PropertyGroup>
             <ItemGroup>
-              <Reference Include="refs/*.dll" />
+              <PackageReference Include="LavaGang.MelonLoader" Version="0.6.1" />
               <Reference Include="dummy_dlls/*.dll" />
             </ItemGroup>
           </Project>
           EOF
-          dotnet build GrannyLegacyKBM.csproj -c Release -o out_mod || true
-          ls -la out_mod/ || true
+          dotnet build GrannyLegacyKBM.csproj -c Release -o out_mod
+          ls -la out_mod/
 
       - name: Upload Compiled Mod Artifact
         uses: actions/upload-artifact@v4
         with:
           name: GrannyLegacyKBM-Mod
-          path: out_mod/
+          path: out_mod/GrannyLegacyKBM.dll
