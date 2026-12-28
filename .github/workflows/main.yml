@@ -281,7 +281,7 @@ jobs:
           NDK_CLANG=$(find /usr/local/lib/android/sdk/ndk -name "aarch64-linux-android*-clang++" | sort -V | tail -n 1)
           mkdir -p patch_dir/lib/arm64-v8a
           cp orig_lib/lib/arm64-v8a/libmain.so patch_dir/lib/arm64-v8a/libmain_orig.so
-          "$NDK_CLANG" -shared -fPIC -O2 mod.cpp -o patch_dir/lib/arm64-v8a/libmain.so -llog -ldl -landroid -lEGL -lGLESv2
+          "$NDK_CLANG" -shared -fPIC -O2 -static-libstdc++ mod.cpp -o patch_dir/lib/arm64-v8a/libmain.so -llog -ldl -landroid -lEGL -lGLESv2
 
           cp base.apk unsigned.apk
           zip -d unsigned.apk "META-INF/*" "lib/arm64-v8a/libmain.so" || true
