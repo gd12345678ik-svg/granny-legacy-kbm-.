@@ -16,10 +16,10 @@ jobs:
         with:
           dotnet-version: '6.0.x'
 
-      - name: Install Apktool
+      - name: Install Zip & Signing Tools
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq apktool zipalign apksigner
+          sudo apt-get install -y -qq zip unzip zipalign apksigner
 
       - name: Compile GrannyLegacyKBM.dll
         run: |
@@ -51,12 +51,13 @@ jobs:
         run: |
           pip install -q gdown
           gdown 1Fieh976vrApGH2xCjPYqIOaNApz4p5oD -O base.apk
-          apktool d -s -f base.apk -o work_apk
+          mkdir -p work_apk
+          unzip -q base.apk -d work_apk
+          rm -rf work_apk/META-INF
           g1="https://github.com"
           g2="/LemonLoader/MelonLoader/releases/download/0.6.5.1/melon_data.zip"
           wget -q "${g1}${g2}" -O melon_data.zip
           unzip -q melon_data.zip -d melon_data
-          ls -la melon_data/
 
       - name: Inject Loader, Mod & Sign APK
         run: |
@@ -64,8 +65,15 @@ jobs:
           cp out_mod/GrannyLegacyKBM.dll work_apk/assets/MelonLoader/Mods/GrannyLegacyKBM.dll
           cp -rn melon_data/assets/* work_apk/assets/ || true
           cp -rn melon_data/lib/arm64-v8a/* work_apk/lib/arm64-v8a/ || true
-          find melon_data -name "*.dex" -exec cp {} work_apk/ \;
-          apktool b work_apk -o unsigned.apk
+          NEXT_DEX=$(( $(ls work_apk/classes*.dex | wc -l) + 1 ))
+          for d in $(find melon_data -name "*.dex"); do
+            cp "$d" "work_apk/classes${NEXT_DEX}.dex"
+            NEXT_DEX=$((NEXT_DEX + 1))
+          done
+          cd work_apk
+          zip -q -r ../unsigned.apk .
+          zip -q -0 -u ../unsigned.apk resources.arsc assets/bin/Data/data.unity3d assets/bin/Data/*.resource || true
+          cd ..
           zipalign -p -f 4 unsigned.apk aligned.apk
           keytool -genkey -v -keystore mod.keystore -alias modkey -keyalg RSA -keysize 2048 -validity 10000 -storepass 123456 -keypass 123456 -dname "CN=GrannyMod,O=Mod,C=RU"
           apksigner sign --ks mod.keystore --ks-pass pass:123456 --key-pass pass:123456 --out GrannyLegacyKBM-v1.3.3.apk aligned.apk
