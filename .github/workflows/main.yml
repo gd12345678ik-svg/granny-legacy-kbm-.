@@ -19,7 +19,7 @@ jobs:
       - name: Install Tools
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq zip unzip zipalign apksigner smali baksmali
+          sudo apt-get install -y -qq zip unzip zipalign apksigner apktool
 
       - name: Compile GrannyLegacyKBM.dll
         run: |
@@ -59,16 +59,10 @@ jobs:
 
       - name: Hook UnityPlayerActivity & Sign APK
         run: |
-          cp base.apk unsigned.apk
-          zip -q -d unsigned.apk "META-INF/*" || true
-          unzip -q base.apk "classes*.dex" -d dex_orig
-          for f in dex_orig/classes*.dex; do
-            bn=$(basename "$f" .dex)
-            baksmali d "$f" -o "smali_$bn"
-          done
+          apktool d -r -f base.apk -o decoded_apk
           python3 -c '
           import glob
-          upa = glob.glob("smali_*/**/UnityPlayerActivity.smali", recursive=True)[0]
+          upa = glob.glob("decoded_apk/**/UnityPlayerActivity.smali", recursive=True)[0]
           print("Patching:", upa)
           with open(upa, "r") as f:
               lines = f.read().splitlines()
@@ -90,21 +84,21 @@ jobs:
               f.write("\n".join(out) + "\n")
           print("Hook injected:", injected)
           '
+          apktool b decoded_apk -o temp_rebuilt.apk
           mkdir -p patch_dir/assets/MelonLoader/Mods
+          unzip -q temp_rebuilt.apk "classes*.dex" -d patch_dir/
           cp out_mod/GrannyLegacyKBM.dll patch_dir/assets/MelonLoader/Mods/GrannyLegacyKBM.dll
           cp -rn melon_data/assets/* patch_dir/assets/ || true
           mkdir -p patch_dir/lib/arm64-v8a
           find melon_data -path "*arm64-v8a*" -name "*.so" -exec cp {} patch_dir/lib/arm64-v8a/ \;
-          for d in smali_classes*; do
-            bn=${d#smali_}
-            smali a "$d" -o "patch_dir/${bn}.dex"
-          done
-          EXISTING_DEX=$(ls dex_orig/classes*.dex | wc -l)
+          EXISTING_DEX=$(ls patch_dir/classes*.dex | wc -l)
           NEXT_DEX=$((EXISTING_DEX + 1))
           for d in $(find melon_data -name "*.dex"); do
             cp "$d" "patch_dir/classes${NEXT_DEX}.dex"
             NEXT_DEX=$((NEXT_DEX + 1))
           done
+          cp base.apk unsigned.apk
+          zip -q -d unsigned.apk "META-INF/*" "classes*.dex" || true
           cd patch_dir
           zip -q -0 -r ../unsigned.apk lib/
           zip -q -r ../unsigned.apk assets/ classes*.dex
