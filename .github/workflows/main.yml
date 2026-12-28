@@ -54,14 +54,13 @@ jobs:
           pip install -q gdown
           gdown 1Fieh976vrApGH2xCjPYqIOaNApz4p5oD -O base.apk
           gh release download --pattern "*" -R LemonLoader/MelonLoader
-          ls -lh
           mkdir -p melon_data
           for z in *.zip *.apk; do
             if [ "$z" != "base.apk" ]; then
               unzip -q -o "$z" -d melon_data || true
             fi
           done
-          find melon_data -maxdepth 5
+          rm -f melon_data/classes*.dex
 
       - name: Patch APK & Sign
         run: |
@@ -70,8 +69,7 @@ jobs:
           cp out_mod/GrannyLegacyKBM.dll patch_dir/assets/MelonLoader/Mods/GrannyLegacyKBM.dll
           find melon_data -type d -name "MelonLoader" -exec cp -rn {} patch_dir/assets/ \; || true
           mkdir -p patch_dir/lib/arm64-v8a
-          find melon_data -path "*arm64-v8a*" -name "*.so" -exec cp {} patch_dir/lib/arm64-v8a/ \;
-          ls -la patch_dir/lib/arm64-v8a/
+          find melon_data -path "*arm64-v8a*" -name "*.so" -exec cp -f {} patch_dir/lib/arm64-v8a/ \;
           python3 -c '
           import glob, os
           sos = [os.path.basename(x)[3:-3] for x in glob.glob("patch_dir/lib/arm64-v8a/lib*.so")]
@@ -99,7 +97,7 @@ jobs:
               f.write("\n".join(out) + "\n")
           '
           apktool b decoded_apk -o temp_rebuilt.apk
-          unzip -q temp_rebuilt.apk "classes*.dex" -d patch_dir/
+          unzip -q -o temp_rebuilt.apk "classes*.dex" -d patch_dir/
           EXISTING_DEX=$(ls patch_dir/classes*.dex | wc -l)
           NEXT_DEX=$((EXISTING_DEX + 1))
           for d in $(find melon_data -name "*.dex"); do
