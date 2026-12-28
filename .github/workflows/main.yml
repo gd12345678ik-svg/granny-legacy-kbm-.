@@ -103,21 +103,25 @@ jobs:
               f.write("\n".join(out) + "\n")
           '
           apktool b decoded_apk -o temp_rebuilt.apk
-          mkdir -p rebuilt_all patch_dir/lib
-          set +e
-          unzip -q -o temp_rebuilt.apk -d rebuilt_all
-          set -e
-          find rebuilt_all -maxdepth 2 -name "classes*.dex" -exec cp -f {} patch_dir/ \;
-          cp -r out_lib/arm64-v8a patch_dir/lib/
-
+          python3 -c '
+          import zipfile, shutil, os
+          os.makedirs("patch_dir/lib/arm64-v8a", exist_ok=True)
+          shutil.copy("out_lib/arm64-v8a/libmodkbm.so", "patch_dir/lib/arm64-v8a/libmodkbm.so")
+          with zipfile.ZipFile("temp_rebuilt.apk", "r") as z:
+              for n in z.namelist():
+                  if n.startswith("classes") and n.endswith(".dex"):
+                      z.extract(n, "patch_dir")
+                      print("Extracted dex:", n)
+          '
           cp base.apk unsigned.apk
-          zip -q -d unsigned.apk "META-INF/*" "classes*.dex" || true
+          zip -d unsigned.apk "META-INF/*" || true
+          zip -d unsigned.apk "classes*.dex" || true
           cd patch_dir
-          zip -q -0 -r ../unsigned.apk lib/
-          zip -q -r ../unsigned.apk classes*.dex
+          zip -0 -r ../unsigned.apk lib/
+          zip -r ../unsigned.apk classes*.dex
           cd ..
-
           zipalign -p -f 4 unsigned.apk aligned.apk
+          rm -f mod.keystore
           keytool -genkey -v -keystore mod.keystore -alias modkey -keyalg RSA -keysize 2048 -validity 10000 -storepass 123456 -keypass 123456 -dname "CN=GrannyMod,O=Mod,C=RU"
           apksigner sign --ks mod.keystore --ks-pass pass:123456 --key-pass pass:123456 --out GrannyLegacyKBM-v1.3.3.apk aligned.apk
           ls -lh GrannyLegacyKBM-v1.3.3.apk
@@ -127,3 +131,4 @@ jobs:
         with:
           name: GrannyLegacyKBM-Native-APK
           path: GrannyLegacyKBM-v1.3.3.apk
+
