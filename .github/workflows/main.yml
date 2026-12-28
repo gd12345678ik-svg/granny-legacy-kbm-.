@@ -513,7 +513,7 @@ jobs:
                       }
                   }
                   return 0;
-              }, (void*[]){ (void*)libname, (const char*)sym, hook, orig });
+              }, (void*[]){ (void*)libname, (void*)sym, hook, orig });
           }
 
           static void* SetupHooks(void*) {
