@@ -19,7 +19,17 @@ jobs:
 
       - name: Download AssetRipper and Unpack
         run: |
-          wget -q https://github.com -O ar.zip
+          python3 -c '
+          import urllib.request, json
+          api = "https://github.com" + "/repos/AssetRipper/AssetRipper/releases/latest"
+          req = urllib.request.Request(api, headers={"User-Agent": "Mozilla/5.0"})
+          data = json.loads(urllib.request.urlopen(req).read().decode())
+          for asset in data.get("assets", []):
+              if "linux_x64.zip" in asset["name"].lower():
+                  print("Downloading:", asset["name"])
+                  urllib.request.urlretrieve(asset["browser_download_url"], "ar.zip")
+                  break
+          '
           unzip -q ar.zip -d ar
           chmod +x ar/AssetRipper*
           ./ar/AssetRipper* granny-legacy.apk -o ExportedProject --quit || true
