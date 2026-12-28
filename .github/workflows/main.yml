@@ -11,37 +11,21 @@ jobs:
       - name: Checkout repo
         uses: actions/checkout@v4
 
-      - name: Download Granny Legacy APK
+      - name: Download APK from Google Drive
         run: |
-          python3 -c '
-          import urllib.request, json, re
-          u1 = "https://gamejolt.com"
-          u2 = "/games/grannylegacy/1011593"
-          html = urllib.request.urlopen(u1 + u2).read().decode("utf-8", errors="ignore")
-          build_ids = re.findall(r"\"id\":(\d+),\"game_id\":1011593", html)
-          print("Found build IDs:", build_ids)
-          for bid in set(build_ids):
-              api = u1 + "/site-api/web/discover/games/builds/get-download-url/" + str(bid)
-              req = urllib.request.Request(api, data=b"{}", headers={"Content-Type": "application/json", "User-Agent": "Mozilla/5.0"})
-              try:
-                  res = json.loads(urllib.request.urlopen(req).read().decode())
-                  url = res.get("payload", {}).get("url", "")
-                  print(bid, url)
-                  if ".apk" in url.lower():
-                      urllib.request.urlretrieve(url, "granny-legacy.apk")
-                      print("Downloaded APK successfully!")
-                      break
-              except Exception as e:
-                  print(bid, e)
-          '
+          pip install -q gdown
+          gdown 1Fieh976vrApGH2xCjPYqIOaNApz4p5oD -O granny-legacy.apk
           ls -lh granny-legacy.apk
 
       - name: Download AssetRipper and Unpack
         run: |
-          g1="https://github.com"
-          g2="/AssetRipper/AssetRipper/releases/download/1.1.12/AssetRipper_linux_x64.zip"
-          wget -q "${g1}${g2}" -O ar.zip
+          wget -q https://github.com -O ar.zip
           unzip -q ar.zip -d ar
           chmod +x ar/AssetRipper*
           ./ar/AssetRipper* granny-legacy.apk -o ExportedProject --quit || true
+          echo "=== UNITY VERSION ==="
           cat ExportedProject/ProjectSettings/ProjectVersion.txt || true
+          echo "=== SCENES ==="
+          find ExportedProject/Assets -name "*.unity" || true
+          echo "=== PLAYER SCRIPTS ==="
+          find ExportedProject/Assets/Scripts -maxdepth 3 -name "*.cs" | head -n 60 || true
