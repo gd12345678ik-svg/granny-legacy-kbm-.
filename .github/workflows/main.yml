@@ -1,30 +1,29 @@
-name: Unpack Granny Legacy APK
+name: Build Granny Legacy Mod
 
 on:
   push:
   workflow_dispatch:
 
 jobs:
-  unpack:
+  inspect:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repo
-        uses: actions/checkout@v4
-
-      - name: Inspect Unity Version and Scripts
+      - name: Dump IL2CPP Classes
         run: |
-          pip install -q gdown UnityPy
-          gdown 1Fieh976vrApGH2xCjPYqIOaNApz4p5oD -O granny-legacy.apk
-          unzip -q granny-legacy.apk -d apk_unpacked
+          pip install -q gdown
+          gdown 1Fieh976vrApGH2xCjPYqIOaNApz4p5oD -O granny.apk
+          unzip -q granny.apk -d apk
           python3 -c '
-          import UnityPy
-          env = UnityPy.load("apk_unpacked/assets/bin/Data/globalgamemanagers")
-          print("UNITY_VERSION:", env.assets[0].unity_version)
-          for obj in env.objects:
-              if obj.type.name == "BuildSettings":
-                  print("SCENES:", list(obj.read().scenes))
-              elif obj.type.name == "MonoScript":
-                  s = obj.read()
-                  if any(k in s.m_ClassName for k in ["Player", "Crouch", "Pick", "Drop", "Pause", "Option", "Visual", "Menu", "Trophy", "Legacy", "Look", "Cam"]):
-                      print("SCRIPT:", s.m_ClassName)
+          import urllib.request, json, zipfile, os
+          api = "https://github.com"
+          req = urllib.request.Request(api, headers={"User-Agent": "Mozilla/5.0"})
+          data = json.loads(urllib.request.urlopen(req).read().decode())
+          for a in data["assets"]:
+              if "linux-x64" in a["name"].lower() or "netcore" in a["name"].lower():
+                  urllib.request.urlretrieve(a["browser_download_url"], "dumper.zip")
+                  break
           '
+          unzip -q dumper.zip -d dumper
+          chmod +x dumper/Il2CppDumper*
+          ./dumper/Il2CppDumper apk/lib/arm64-v8a/libil2cpp.so apk/assets/bin/Data/Managed/Metadata/global-metadata.dat dump_out
+          grep -E "public class " dump_out/dump.cs | grep -iE "player|crouch|pick|drop|pause|option|visual|fov|look|cam|menu|gun|shotgun" | head -n 60
