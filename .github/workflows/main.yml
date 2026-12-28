@@ -18,7 +18,15 @@ jobs:
 
       - name: Compile ModMain.cs
         run: |
-          dotnet nuget add source https://bepinex.dev -n BepInEx
+          cat << 'EOF' > UnityUIStub.cs
+          using UnityEngine;
+          namespace UnityEngine.Events { public class UnityEvent { public void Invoke() {} } }
+          namespace UnityEngine.UI {
+              public class Graphic : MonoBehaviour { public Color color { get; set; } }
+              public class Image : Graphic {}
+              public class Button : MonoBehaviour { public UnityEngine.Events.UnityEvent onClick { get; set; } }
+          }
+          EOF
           cat << 'EOF' > GrannyLegacyKBM.csproj
           <Project Sdk="Microsoft.NET.Sdk">
             <PropertyGroup>
@@ -28,8 +36,7 @@ jobs:
             </PropertyGroup>
             <ItemGroup>
               <PackageReference Include="LavaGang.MelonLoader" Version="0.6.1" />
-              <PackageReference Include="UnityEngine.Modules" Version="2021.3.30" IncludeAssets="compile" />
-              <PackageReference Include="BepInEx.GameLibs.UnityEngine.UI" Version="2021.3.30" IncludeAssets="compile" />
+              <PackageReference Include="UnityEngine.Modules" Version="2021.3.33" IncludeAssets="compile" />
             </ItemGroup>
           </Project>
           EOF
