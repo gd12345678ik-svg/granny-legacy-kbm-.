@@ -47,20 +47,13 @@ jobs:
           EOF
           dotnet build GrannyLegacyKBM.csproj -c Release -o out_mod
 
-      - name: Download Base APK & LemonLoader Assets via API
+      - name: Download Base APK & LemonLoader Release via GH CLI
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           pip install -q gdown
           gdown 1Fieh976vrApGH2xCjPYqIOaNApz4p5oD -O base.apk
-          python3 -c '
-          import urllib.request, json
-          u = "https://api." + "https://github.com"
-          req = urllib.request.Request(u, headers={"User-Agent": "Mozilla/5.0"})
-          data = json.loads(urllib.request.urlopen(req).read().decode())
-          for a in data.get("assets", []):
-              print("Asset:", a["name"], a["browser_download_url"])
-              if a["name"].endswith(".zip") or a["name"].endswith(".apk"):
-                  urllib.request.urlretrieve(a["browser_download_url"], a["name"])
-          '
+          gh release download -R LemonLoader/MelonLoader
           ls -lh
           mkdir -p melon_data
           for z in *.zip; do unzip -q -o "$z" -d melon_data || true; done
