@@ -1,22 +1,22 @@
-name: Build Granny Legacy KBM Mod
+name: Build Standalone Granny Legacy KBM APK
 
 on:
   push:
   workflow_dispatch:
 
 jobs:
-  build:
+  build-apk:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repo
         uses: actions/checkout@v4
 
-      - name: Setup .NET
+      - name: Setup .NET & Java
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '6.0.x'
 
-      - name: Compile ModMain.cs
+      - name: Compile GrannyLegacyKBM.dll
         run: |
           cat << 'EOF' > UnityUIStub.cs
           using UnityEngine;
@@ -36,15 +36,51 @@ jobs:
             </PropertyGroup>
             <ItemGroup>
               <PackageReference Include="LavaGang.MelonLoader" Version="0.6.1" />
-              <PackageReference Include="UnityEngine.Modules" Version="2021.3.33" IncludeAssets="compile" />
+              <PackageReference Include="UnityEngine.Modules" Version="2022.3.62" IncludeAssets="compile" />
             </ItemGroup>
           </Project>
           EOF
           dotnet build GrannyLegacyKBM.csproj -c Release -o out_mod
-          ls -la out_mod/
 
-      - name: Upload Compiled Mod Artifact
+      - name: Download Base APK & Unity 2022.3.62f2 Android Deps
+        run: |
+          pip install -q gdown
+          gdown 1Fieh976vrApGH2xCjPYqIOaNApz4p5oD -O base.apk
+          mkdir -p work_apk
+          apktool d -s -f base.apk -o work_apk
+
+          # Получаем официальные Mono/IL2CPP библиотеки Unity 2022.3.62f2 с серверов Unity
+          U_HASH="4f69c25b8848"
+          U_VER="2022.3.62f2"
+          U_URL="https://unity3d.com{U_HASH}/TargetSupportInstaller/UnitySetup-Android-Support-for-Editor-${U_VER}.pkg"
+          wget -q "$U_URL" -O android_support.pkg || true
+          ls -lh android_support.pkg || true
+
+      - name: Inject Loader, Mod & Repack APK
+        run: |
+          # Вшиваем наш скомпилированный мод в assets/MelonLoader/Mods/ (чтобы он был уже внутри APK!)
+          mkdir -p work_apk/assets/MelonLoader/Mods
+          cp out_mod/GrannyLegacyKBM.dll work_apk/assets/MelonLoader/Mods/GrannyLegacyKBM.dll
+
+          # Подключаем загрузчик LemonLoader/MelonLoader с сохранением родного libunity.so из base.apk
+          wget -q https://github.com -O melon_data.zip
+          unzip -q melon_data.zip -d melon_data
+          cp -rn melon_data/assets/* work_apk/assets/ || true
+          cp -rn melon_data/lib/arm64-v8a/* work_apk/lib/arm64-v8a/ || true
+
+          # Извлекаем dex из melon_data и добавляем в smali/dex структуру APK
+          find melon_data -name "*.dex" -exec cp {} work_apk/ \;
+          ls -la work_apk/*.dex || true
+
+          # Собираем и подписываем готовый APK
+          apktool b work_apk -o unsigned.apk
+          zipalign -p -f 4 unsigned.apk aligned.apk
+          keytool -genkey -v -keystore mod.keystore -alias modkey -keyalg RSA -keysize 2048 -validity 10000 -storepass 123456 -keypass 123456 -dname "CN=GrannyMod,O=Mod,C=RU"
+          apksigner sign --ks mod.keystore --ks-pass pass:123456 --key-pass pass:123456 --out GrannyLegacyKBM-v1.3.3.apk aligned.apk
+          ls -lh GrannyLegacyKBM-v1.3.3.apk
+
+      - name: Upload Ready Standalone APK
         uses: actions/upload-artifact@v4
         with:
-          name: GrannyLegacyKBM-Mod
-          path: out_mod/GrannyLegacyKBM.dll
+          name: GrannyLegacyKBM-Standalone-APK
+          path: GrannyLegacyKBM-v1.3.3.apk
