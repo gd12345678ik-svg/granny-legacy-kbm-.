@@ -47,23 +47,43 @@ jobs:
           EOF
           dotnet build GrannyLegacyKBM.csproj -c Release -o out_mod
 
-      - name: Download Base APK & MelonLoader Data
+      - name: Download Base APK & LemonLoader Assets via API
         run: |
           pip install -q gdown
           gdown 1Fieh976vrApGH2xCjPYqIOaNApz4p5oD -O base.apk
-          g1="https://github.com"
-          g2="/LemonLoader/MelonLoader/releases/download/0.6.5.1/melon_data.zip"
-          wget -q "${g1}${g2}" -O melon_data.zip
-          unzip -q melon_data.zip -d melon_data
+          python3 -c '
+          import urllib.request, json
+          u = "https://api." + "https://github.com"
+          req = urllib.request.Request(u, headers={"User-Agent": "Mozilla/5.0"})
+          data = json.loads(urllib.request.urlopen(req).read().decode())
+          for a in data.get("assets", []):
+              print("Asset:", a["name"], a["browser_download_url"])
+              if a["name"].endswith(".zip") or a["name"].endswith(".apk"):
+                  urllib.request.urlretrieve(a["browser_download_url"], a["name"])
+          '
+          ls -lh
+          mkdir -p melon_data
+          for z in *.zip; do unzip -q -o "$z" -d melon_data || true; done
+          if [ -f com.lavagang.melonloader.installer.apk ]; then
+            unzip -q -o com.lavagang.melonloader.installer.apk "assets/*" -d installer_ext || true
+            find installer_ext -maxdepth 4
+          fi
           find melon_data -maxdepth 4
 
-      - name: Hook UnityPlayerActivity & Sign APK
+      - name: Patch APK & Sign
         run: |
           apktool d -r -f base.apk -o decoded_apk
+          mkdir -p patch_dir/assets/MelonLoader/Mods
+          cp out_mod/GrannyLegacyKBM.dll patch_dir/assets/MelonLoader/Mods/GrannyLegacyKBM.dll
+          cp -rn melon_data/assets/* patch_dir/assets/ || true
+          mkdir -p patch_dir/lib/arm64-v8a
+          find melon_data -path "*arm64-v8a*" -name "*.so" -exec cp {} patch_dir/lib/arm64-v8a/ \;
+          ls -la patch_dir/lib/arm64-v8a/
           python3 -c '
-          import glob
+          import glob, os
+          sos = [os.path.basename(x)[3:-3] for x in glob.glob("patch_dir/lib/arm64-v8a/lib*.so")]
+          print("Native libs to load:", sos)
           upa = glob.glob("decoded_apk/**/UnityPlayerActivity.smali", recursive=True)[0]
-          print("Patching:", upa)
           with open(upa, "r") as f:
               lines = f.read().splitlines()
           out = []
@@ -77,20 +97,16 @@ jobs:
                   val = int(line.strip().split()[1])
                   if val < 1:
                       out[-1] = "    .locals 1"
-                  out.append("    const-string v0, \"Bootstrap\"")
-                  out.append("    invoke-static {v0}, Ljava/lang/System;->loadLibrary(Ljava/lang/String;)V")
+                  for lib in sos:
+                      if lib not in ["main", "unity", "il2cpp"]:
+                          out.append(f"    const-string v0, \"{lib}\"")
+                          out.append("    invoke-static {v0}, Ljava/lang/System;->loadLibrary(Ljava/lang/String;)V")
                   injected = True
           with open(upa, "w") as f:
               f.write("\n".join(out) + "\n")
-          print("Hook injected:", injected)
           '
           apktool b decoded_apk -o temp_rebuilt.apk
-          mkdir -p patch_dir/assets/MelonLoader/Mods
           unzip -q temp_rebuilt.apk "classes*.dex" -d patch_dir/
-          cp out_mod/GrannyLegacyKBM.dll patch_dir/assets/MelonLoader/Mods/GrannyLegacyKBM.dll
-          cp -rn melon_data/assets/* patch_dir/assets/ || true
-          mkdir -p patch_dir/lib/arm64-v8a
-          find melon_data -path "*arm64-v8a*" -name "*.so" -exec cp {} patch_dir/lib/arm64-v8a/ \;
           EXISTING_DEX=$(ls patch_dir/classes*.dex | wc -l)
           NEXT_DEX=$((EXISTING_DEX + 1))
           for d in $(find melon_data -name "*.dex"); do
