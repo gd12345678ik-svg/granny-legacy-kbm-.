@@ -1,6 +1,7 @@
 name: Unpack Granny Legacy APK
 
 on:
+  push:
   workflow_dispatch:
 
 jobs:
@@ -10,16 +11,15 @@ jobs:
       - name: Checkout repo
         uses: actions/checkout@v4
 
-      - name: Download Granny Legacy APK from Game Jolt
+      - name: Download Granny Legacy APK
         run: |
           python3 -c '
           import urllib.request, json, re
-          page = "https://gamejolt.com" + "/games/grannylegacy/1011593"
-          html = urllib.request.urlopen(page).read().decode("utf-8", errors="ignore")
+          html = urllib.request.urlopen("https://gamejolt.com").read().decode("utf-8", errors="ignore")
           build_ids = re.findall(r"\"id\":(\d+),\"game_id\":1011593", html)
           print("Found build IDs:", build_ids)
           for bid in set(build_ids):
-              api = "https://gamejolt.com" + f"/site-api/web/discover/games/builds/get-download-url/{bid}"
+              api = f"https://gamejolt.com{bid}"
               req = urllib.request.Request(api, data=b"{}", headers={"Content-Type": "application/json", "User-Agent": "Mozilla/5.0"})
               try:
                   res = json.loads(urllib.request.urlopen(req).read().decode())
@@ -34,11 +34,9 @@ jobs:
           '
           ls -lh granny-legacy.apk
 
-      - name: Download AssetRipper & Unpack
+      - name: Download AssetRipper and Unpack
         run: |
-          ar_url="https://github.com" + "/AssetRipper/AssetRipper/releases/download/1.1.12/AssetRipper_linux_x64.zip"
-          ar_url=$(echo "$ar_url" | tr -d ' +')
-          wget -q "$ar_url" -O ar.zip
+          wget -q https://github.com -O ar.zip
           unzip -q ar.zip -d ar
           chmod +x ar/AssetRipper*
           ./ar/AssetRipper* granny-legacy.apk -o ExportedProject --quit || true
