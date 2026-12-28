@@ -11,7 +11,7 @@ jobs:
       - name: Install Packaging Tools
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq zip unzip zipalign apksigner apktool
+          sudo apt-get install -y -qq zip unzip apktool
 
       - name: Write & Compile Native C++ Mod (libmodkbm.so)
         run: |
@@ -111,7 +111,6 @@ jobs:
               for n in z.namelist():
                   if n.startswith("classes") and n.endswith(".dex"):
                       z.extract(n, "patch_dir")
-                      print("Extracted dex:", n)
           '
           cp base.apk unsigned.apk
           zip -d unsigned.apk "META-INF/*" || true
@@ -120,10 +119,13 @@ jobs:
           zip -0 -r ../unsigned.apk lib/
           zip -r ../unsigned.apk classes*.dex
           cd ..
-          zipalign -p -f 4 unsigned.apk aligned.apk
+
+          BUILD_TOOLS=$(find /usr/local/lib/android/sdk/build-tools -maxdepth 1 -mindepth 1 | sort -V | tail -n 1)
+          echo "Using build-tools: $BUILD_TOOLS"
+          "$BUILD_TOOLS/zipalign" -p -f 4 unsigned.apk aligned.apk
           rm -f mod.keystore
           keytool -genkey -v -keystore mod.keystore -alias modkey -keyalg RSA -keysize 2048 -validity 10000 -storepass 123456 -keypass 123456 -dname "CN=GrannyMod,O=Mod,C=RU"
-          apksigner sign --ks mod.keystore --ks-pass pass:123456 --key-pass pass:123456 --out GrannyLegacyKBM-v1.3.3.apk aligned.apk
+          "$BUILD_TOOLS/apksigner" sign --ks mod.keystore --ks-pass pass:123456 --key-pass pass:123456 --out GrannyLegacyKBM-v1.3.3.apk aligned.apk
           ls -lh GrannyLegacyKBM-v1.3.3.apk
 
       - name: Upload Ready Native APK
@@ -131,4 +133,3 @@ jobs:
         with:
           name: GrannyLegacyKBM-Native-APK
           path: GrannyLegacyKBM-v1.3.3.apk
-
