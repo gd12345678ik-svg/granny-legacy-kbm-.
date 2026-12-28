@@ -47,28 +47,28 @@ jobs:
           EOF
           dotnet build GrannyLegacyKBM.csproj -c Release -o out_mod
 
-      - name: Download Base APK & LemonLoader Release via GH CLI
+      - name: Download Base APK & LemonLoader Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           pip install -q gdown
           gdown 1Fieh976vrApGH2xCjPYqIOaNApz4p5oD -O base.apk
-          gh release download -R LemonLoader/MelonLoader
+          gh release download --pattern "*" -R LemonLoader/MelonLoader
           ls -lh
           mkdir -p melon_data
-          for z in *.zip; do unzip -q -o "$z" -d melon_data || true; done
-          if [ -f com.lavagang.melonloader.installer.apk ]; then
-            unzip -q -o com.lavagang.melonloader.installer.apk "assets/*" -d installer_ext || true
-            find installer_ext -maxdepth 4
-          fi
-          find melon_data -maxdepth 4
+          for z in *.zip *.apk; do
+            if [ "$z" != "base.apk" ]; then
+              unzip -q -o "$z" -d melon_data || true
+            fi
+          done
+          find melon_data -maxdepth 5
 
       - name: Patch APK & Sign
         run: |
           apktool d -r -f base.apk -o decoded_apk
           mkdir -p patch_dir/assets/MelonLoader/Mods
           cp out_mod/GrannyLegacyKBM.dll patch_dir/assets/MelonLoader/Mods/GrannyLegacyKBM.dll
-          cp -rn melon_data/assets/* patch_dir/assets/ || true
+          find melon_data -type d -name "MelonLoader" -exec cp -rn {} patch_dir/assets/ \; || true
           mkdir -p patch_dir/lib/arm64-v8a
           find melon_data -path "*arm64-v8a*" -name "*.so" -exec cp {} patch_dir/lib/arm64-v8a/ \;
           ls -la patch_dir/lib/arm64-v8a/
