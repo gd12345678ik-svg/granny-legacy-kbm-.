@@ -50,13 +50,10 @@ jobs:
           static bool g_hollow_bright = true;
           static bool g_magic_bloom = false;
           static bool g_shotgun_glow = true;
-          static bool g_sharpen = false;
 
           static float g_rot_x = 0.0f, g_rot_y = 0.0f;
           static bool g_crouching = false;
-          static int g_rebinding = -1;
 
-          // Настраиваемые KeyCode Unity
           static int k_fwd = 119, k_back = 115, k_left = 97, k_right = 100;
           static int k_use = 101, k_drop = 32, k_crouch = 99, k_faststand = 98, k_restart = 118;
 
@@ -164,51 +161,20 @@ jobs:
               glDisableVertexAttribArray(0);
           }
 
-          // Пиксельный шрифт 5x7 для английских букв и цифр
           static void DrawGlyph(char ch, float x, float y, float sc, float sw, float sh, float r, float g, float b) {
               const uint8_t* g5 = nullptr;
               static const uint8_t font[][7] = {
-                  {14,17,17,31,17,17,17}, // A 0
-                  {30,17,17,30,17,17,30}, // B 1
-                  {14,17,16,16,16,17,14}, // C 2
-                  {28,18,17,17,17,18,28}, // D 3
-                  {31,16,16,30,16,16,31}, // E 4
-                  {31,16,16,30,16,16,16}, // F 5
-                  {14,17,16,23,17,17,15}, // G 6
-                  {17,17,17,31,17,17,17}, // H 7
-                  {14,4,4,4,4,4,14},      // I 8
-                  {7,2,2,2,2,18,12},      // J 9
-                  {17,18,20,24,20,18,17}, // K 10
-                  {16,16,16,16,16,16,31}, // L 11
-                  {17,27,21,21,17,17,17}, // M 12
-                  {17,25,21,19,17,17,17}, // N 13
-                  {14,17,17,17,17,17,14}, // O 14
-                  {30,17,17,30,16,16,16}, // P 15
-                  {14,17,17,17,21,18,13}, // Q 16
-                  {30,17,17,30,20,18,17}, // R 17
-                  {15,16,16,14,1,1,30},   // S 18
-                  {31,4,4,4,4,4,4},       // T 19
-                  {17,17,17,17,17,17,14}, // U 20
-                  {17,17,17,17,17,10,4},  // V 21
-                  {17,17,17,21,21,27,17}, // W 22
-                  {17,17,10,4,10,17,17},  // X 23
-                  {17,17,10,4,4,4,4},     // Y 24
-                  {31,1,2,4,8,16,31},     // Z 25
-                  {14,17,19,21,25,17,14}, // 0 26
-                  {4,12,4,4,4,4,14},      // 1 27
-                  {14,17,1,6,8,16,31},    // 2 28
-                  {30,1,1,14,1,1,30},     // 3 29
-                  {2,6,10,18,31,2,2},     // 4 30
-                  {31,16,30,1,1,17,14},   // 5 31
-                  {14,16,30,17,17,17,14}, // 6 32
-                  {31,1,2,4,8,8,8},       // 7 33
-                  {14,17,17,14,17,17,14}, // 8 34
-                  {14,17,17,15,1,1,14},   // 9 35
-                  {0,0,10,21,0,0,0},      // ~ 36
-                  {0,4,0,0,0,4,0},        // : 37
-                  {0,0,0,0,0,12,12},      // . 38
-                  {0,0,0,14,0,0,0},       // - 39
-                  {0,4,4,31,4,4,0}        // + 40
+                  {14,17,17,31,17,17,17}, {30,17,17,30,17,17,30}, {14,17,16,16,16,17,14}, {28,18,17,17,17,18,28},
+                  {31,16,16,30,16,16,31}, {31,16,16,30,16,16,16}, {14,17,16,23,17,17,15}, {17,17,17,31,17,17,17},
+                  {14,4,4,4,4,4,14},      {7,2,2,2,2,18,12},      {17,18,20,24,20,18,17}, {16,16,16,16,16,16,31},
+                  {17,27,21,21,17,17,17}, {17,25,21,19,17,17,17}, {14,17,17,17,17,17,14}, {30,17,17,30,16,16,16},
+                  {14,17,17,17,21,18,13}, {30,17,17,30,20,18,17}, {15,16,16,14,1,1,30},   {31,4,4,4,4,4,4},
+                  {17,17,17,17,17,17,14}, {17,17,17,17,17,10,4},  {17,17,17,21,21,27,17}, {17,17,10,4,10,17,17},
+                  {17,17,10,4,4,4,4},     {31,1,2,4,8,16,31},     {14,17,19,21,25,17,14}, {4,12,4,4,4,4,14},
+                  {14,17,1,6,8,16,31},    {30,1,1,14,1,1,30},     {2,6,10,18,31,2,2},     {31,16,30,1,1,17,14},
+                  {14,16,30,17,17,17,14}, {31,1,2,4,8,8,8},       {14,17,17,14,17,17,14}, {14,17,17,15,1,1,14},
+                  {0,0,10,21,0,0,0},      {0,4,0,0,0,4,0},        {0,0,0,0,0,12,12},      {0,0,0,14,0,0,0},
+                  {0,4,4,31,4,4,0}
               };
               if (ch >= 'A' && ch <= 'Z') g5 = font[ch - 'A'];
               else if (ch >= 'a' && ch <= 'z') g5 = font[ch - 'a'];
@@ -219,12 +185,10 @@ jobs:
               else if (ch == '-') g5 = font[39];
               else if (ch == '+') g5 = font[40];
               if (!g5) return;
-              for (int row = 0; row < 7; row++) {
-                  for (int col = 0; col < 5; col++) {
+              for (int row = 0; row < 7; row++)
+                  for (int col = 0; col < 5; col++)
                       if (g5[row] & (1 << (4 - col)))
                           Rect(x + col * sc, y + row * sc, sc, sc, sw, sh, r, g, b, 1.0f);
-                  }
-              }
           }
 
           static void DrawText(const char* txt, float x, float y, float sc, float sw, float sh, float r, float g, float b) {
@@ -237,23 +201,16 @@ jobs:
 
           static void KeyCap(float x, float y, float w, float h, const char* lbl, int kc, float sw, float sh) {
               bool on = (fn_key && kc > 0) ? fn_key(kc) : false;
-              if (on) Rect(x, y, w, h, sw, sh, 0.95f, 0.95f, 0.95f, 0.90f);
-              else Rect(x, y, w, h, sw, sh, 0.08f, 0.08f, 0.08f, 0.65f);
-              float sc = 2.2f;
-              float tw = strlen(lbl) * 6.0f * sc;
-              float tx = x + (w - tw) * 0.5f;
-              float ty = y + (h - 7.0f * sc) * 0.5f;
-              if (on) DrawText(lbl, tx, ty, sc, sw, sh, 0.05f, 0.05f, 0.05f);
-              else DrawText(lbl, tx, ty, sc, sw, sh, 1.0f, 1.0f, 1.0f);
+              Rect(x, y, w, h, sw, sh, on ? 0.95f : 0.08f, on ? 0.95f : 0.08f, on ? 0.95f : 0.08f, on ? 0.90f : 0.65f);
+              float sc = 2.2f, tw = strlen(lbl) * 6.0f * sc;
+              DrawText(lbl, x + (w - tw) * 0.5f, y + (h - 7.0f * sc) * 0.5f, sc, sw, sh, on ? 0.05f : 1.0f, on ? 0.05f : 1.0f, on ? 0.05f : 1.0f);
           }
 
           static void MouseCap(float x, float y, float w, float h, const char* lbl, int btn, float sw, float sh) {
               bool on = (fn_mbtn && btn >= 0) ? fn_mbtn(btn) : false;
-              if (on) Rect(x, y, w, h, sw, sh, 0.95f, 0.95f, 0.95f, 0.90f);
-              else Rect(x, y, w, h, sw, sh, 0.08f, 0.08f, 0.08f, 0.65f);
+              Rect(x, y, w, h, sw, sh, on ? 0.95f : 0.08f, on ? 0.95f : 0.08f, on ? 0.95f : 0.08f, on ? 0.90f : 0.65f);
               if (lbl[0]) {
-                  float sc = 1.8f;
-                  float tw = strlen(lbl) * 6.0f * sc;
+                  float sc = 1.8f, tw = strlen(lbl) * 6.0f * sc;
                   DrawText(lbl, x + (w - tw) * 0.5f, y + (h - 7.0f * sc) * 0.5f, sc, sw, sh, on ? 0.05f : 1.0f, on ? 0.05f : 1.0f, on ? 0.05f : 1.0f);
               }
           }
@@ -261,6 +218,150 @@ jobs:
           static bool ClickIn(float mx, float my, float x, float y, float w, float h) {
               return (mx >= x && mx <= x + w && my >= y && my <= y + h);
           }
+          static void RenderHUD(float sw, float sh) {
+              GLint prev_prog = 0, prev_abuf = 0, prev_ebuf = 0, prev_vao = 0;
+              GLboolean prev_blend = glIsEnabled(GL_BLEND), prev_depth = glIsEnabled(GL_DEPTH_TEST), prev_cull = glIsEnabled(GL_CULL_FACE);
+              glGetIntegerv(GL_CURRENT_PROGRAM, &prev_prog);
+              glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &prev_abuf);
+              glGetIntegerv(GL_ELEMENT_ARRAY_BUFFER_BINDING, &prev_ebuf);
+              glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &prev_vao);
+
+              glBindVertexArray(0);
+              glBindBuffer(GL_ARRAY_BUFFER, 0);
+              glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+              glDisable(GL_DEPTH_TEST);
+              glDisable(GL_CULL_FACE);
+              glEnable(GL_BLEND);
+              glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+
+              bool in_game = (fn_active_scene ? (fn_active_scene() > 0) : false);
+
+              if (in_game) {
+                  if (g_hollow_bright) Rect(0, 0, sw, sh, sw, sh, 0.85f, 0.90f, 1.0f, 0.08f);
+                  if (g_magic_bloom) Rect(0, 0, sw, sh, sw, sh, 1.0f, 0.94f, 0.82f, 0.08f);
+                  if (g_shotgun_glow) Rect(0, 0, sw, sh, sw, sh, 1.0f, 0.90f, 0.75f, 0.05f);
+
+                  Rect(sw * 0.5f - 2.5f, sh * 0.5f - 2.5f, 5.0f, 5.0f, sw, sh, 1.0f, 1.0f, 1.0f, 0.95f);
+                  Rect(sw * 0.5f + 22.0f, sh * 0.5f - 18.0f, 34.0f, 34.0f, sw, sh, 0.05f, 0.05f, 0.05f, 0.65f);
+                  DrawText("E", sw * 0.5f + 33.0f, sh * 0.5f - 8.0f, 2.5f, sw, sh, 1.0f, 1.0f, 1.0f);
+
+                  Rect(24.0f, sh - 80.0f, 175.0f, 42.0f, sw, sh, 0.05f, 0.05f, 0.05f, 0.65f);
+                  DrawText("SPACE DROP", 36.0f, sh - 67.0f, 2.2f, sw, sh, 1.0f, 1.0f, 1.0f);
+
+                  if (g_timer_on) {
+                      int mins = (int)(g_timer_sec / 60.0f), secs = (int)g_timer_sec % 60;
+                      char tbuf[32];
+                      snprintf(tbuf, sizeof(tbuf), "%02d:%02d", mins, secs);
+                      DrawText(tbuf, 28.0f, 24.0f, 3.0f, sw, sh, 1.0f, 1.0f, 1.0f);
+                  }
+              }
+
+              float s = 48.0f, gap = 5.0f, sx = sw - 465.0f, sy = sh - 285.0f;
+              KeyCap(sx + 0 * (s + gap), sy, s, s, "~", 96, sw, sh);
+              KeyCap(sx + 1 * (s + gap), sy, s, s, "1", 49, sw, sh);
+              KeyCap(sx + 2 * (s + gap), sy, s, s, "2", 50, sw, sh);
+              KeyCap(sx + 3 * (s + gap), sy, s, s, "3", 51, sw, sh);
+              KeyCap(sx + 4 * (s + gap), sy, s, s, "4", 52, sw, sh);
+              KeyCap(sx + 5 * (s + gap), sy, s, s, "5", 53, sw, sh);
+
+              float y2 = sy + s + gap, x2 = sx + s * 1.45f + gap;
+              KeyCap(sx, y2, s * 1.45f, s, "TAB", 9, sw, sh);
+              KeyCap(x2 + 0 * (s + gap), y2, s, s, "Q", 113, sw, sh);
+              KeyCap(x2 + 1 * (s + gap), y2, s, s, "W", k_fwd, sw, sh);
+              KeyCap(x2 + 2 * (s + gap), y2, s, s, "E", k_use, sw, sh);
+              KeyCap(x2 + 3 * (s + gap), y2, s, s, "R", 114, sw, sh);
+              KeyCap(x2 + 4 * (s + gap), y2, s, s, "T", 116, sw, sh);
+
+              float y3 = y2 + s + gap, x3 = sx + s * 1.75f + gap;
+              KeyCap(sx, y3, s * 1.75f, s, "CAPS", 301, sw, sh);
+              KeyCap(x3 + 0 * (s + gap), y3, s, s, "A", k_left, sw, sh);
+              KeyCap(x3 + 1 * (s + gap), y3, s, s, "S", k_back, sw, sh);
+              KeyCap(x3 + 2 * (s + gap), y3, s, s, "D", k_right, sw, sh);
+              KeyCap(x3 + 3 * (s + gap), y3, s, s, "F", 102, sw, sh);
+              KeyCap(x3 + 4 * (s + gap), y3, s, s, "G", 103, sw, sh);
+
+              float y4 = y3 + s + gap, x4 = sx + s * 1.95f + gap;
+              KeyCap(sx, y4, s * 1.95f, s, "SHIFT", 304, sw, sh);
+              KeyCap(x4 + 0 * (s + gap), y4, s, s, "Z", 122, sw, sh);
+              KeyCap(x4 + 1 * (s + gap), y4, s, s, "X", 120, sw, sh);
+              KeyCap(x4 + 2 * (s + gap), y4, s, s, "C", k_crouch, sw, sh);
+              KeyCap(x4 + 3 * (s + gap), y4, s, s, "V", k_restart, sw, sh);
+              KeyCap(x4 + 4 * (s + gap), y4, s, s, "B", k_faststand, sw, sh);
+
+              float y5 = y4 + s + gap;
+              KeyCap(sx, y5, s * 1.5f, s, "CTRL", 306, sw, sh);
+              KeyCap(sx + s * 1.5f + gap, y5, s * 1.4f, s, "ALT", 308, sw, sh);
+              KeyCap(sx + s * 2.9f + gap * 2, y5, s * 3.8f, s, "SPACE", k_drop, sw, sh);
+
+              float mx = sx + 368.0f, my = sy + 28.0f;
+              MouseCap(mx, my, 36.0f, 58.0f, "LMB", 0, sw, sh);
+              MouseCap(mx + 40.0f, my, 36.0f, 58.0f, "RMB", 1, sw, sh);
+              MouseCap(mx, my + 62.0f, 76.0f, 84.0f, "", 2, sw, sh);
+              Vec3 mp = {0, 0, 0};
+              if (fn_mpos) fn_mpos(&mp);
+              float cx = mp.x, cy = sh - mp.y;
+              bool click = (fn_mbtndown ? fn_mbtndown(0) : false);
+
+              if (g_pause_open) {
+                  float mw = 440.0f, mh = 480.0f, px = (sw - mw) * 0.5f, py = (sh - mh) * 0.5f;
+                  Rect(px, py, mw, mh, sw, sh, 0.03f, 0.03f, 0.03f, 0.94f);
+                  DrawText("PAUSED", px + 145.0f, py + 24.0f, 3.2f, sw, sh, 1.0f, 1.0f, 1.0f);
+
+                  Rect(px + 40.0f, py + 75.0f, mw - 80.0f, 42.0f, sw, sh, 0.14f, 0.14f, 0.14f, 0.9f);
+                  DrawText("RESUME", px + 150.0f, py + 88.0f, 2.4f, sw, sh, 1.0f, 1.0f, 1.0f);
+                  if (click && ClickIn(cx, cy, px + 40.0f, py + 75.0f, mw - 80.0f, 42.0f)) {
+                      g_pause_open = false; if (fn_tscale) fn_tscale(1.0f);
+                  }
+
+                  char buf[64];
+                  snprintf(buf, sizeof(buf), "SENS: %.1f", g_sens);
+                  DrawText(buf, px + 40.0f, py + 138.0f, 2.2f, sw, sh, 1.0f, 1.0f, 1.0f);
+                  Rect(px + 260.0f, py + 130.0f, 45.0f, 34.0f, sw, sh, 0.2f, 0.2f, 0.2f, 0.9f);
+                  DrawText("-", px + 276.0f, py + 138.0f, 2.4f, sw, sh, 1.0f, 1.0f, 1.0f);
+                  if (click && ClickIn(cx, cy, px + 260.0f, py + 130.0f, 45.0f, 34.0f) && g_sens > 0.5f) g_sens -= 0.5f;
+                  Rect(px + 315.0f, py + 130.0f, 45.0f, 34.0f, sw, sh, 0.2f, 0.2f, 0.2f, 0.9f);
+                  DrawText("+", px + 331.0f, py + 138.0f, 2.4f, sw, sh, 1.0f, 1.0f, 1.0f);
+                  if (click && ClickIn(cx, cy, px + 315.0f, py + 130.0f, 45.0f, 34.0f) && g_sens < 10.0f) g_sens += 0.5f;
+
+                  snprintf(buf, sizeof(buf), "FOV: %.0f", g_fov);
+                  DrawText(buf, px + 40.0f, py + 188.0f, 2.2f, sw, sh, 1.0f, 1.0f, 1.0f);
+                  Rect(px + 260.0f, py + 180.0f, 45.0f, 34.0f, sw, sh, 0.2f, 0.2f, 0.2f, 0.9f);
+                  DrawText("-", px + 276.0f, py + 188.0f, 2.4f, sw, sh, 1.0f, 1.0f, 1.0f);
+                  if (click && ClickIn(cx, cy, px + 260.0f, py + 180.0f, 45.0f, 34.0f) && g_fov > 60.0f) g_fov -= 5.0f;
+                  Rect(px + 315.0f, py + 180.0f, 45.0f, 34.0f, sw, sh, 0.2f, 0.2f, 0.2f, 0.9f);
+                  DrawText("+", px + 331.0f, py + 188.0f, 2.4f, sw, sh, 1.0f, 1.0f, 1.0f);
+                  if (click && ClickIn(cx, cy, px + 315.0f, py + 180.0f, 45.0f, 34.0f) && g_fov < 120.0f) g_fov += 5.0f;
+
+                  Rect(px + 40.0f, py + 240.0f, mw - 80.0f, 44.0f, sw, sh, 0.95f, 0.80f, 0.10f, 0.95f);
+                  DrawText("CONTROLS", px + 145.0f, py + 253.0f, 2.4f, sw, sh, 0.05f, 0.05f, 0.05f);
+                  if (click && ClickIn(cx, cy, px + 40.0f, py + 240.0f, mw - 80.0f, 44.0f)) g_controls_open = !g_controls_open;
+
+                  if (g_controls_open) {
+                      DrawText("W A S D : MOVE   E : PICKUP", px + 45.0f, py + 305.0f, 1.9f, sw, sh, 0.9f, 0.9f, 0.9f);
+                      DrawText("SPACE : DROP   C : CROUCH", px + 45.0f, py + 330.0f, 1.9f, sw, sh, 0.9f, 0.9f, 0.9f);
+                      DrawText("B : FAST STAND   V : RESTART", px + 45.0f, py + 355.0f, 1.9f, sw, sh, 0.9f, 0.9f, 0.9f);
+                      DrawText("TAB : RESHADE   ESC : PAUSE", px + 45.0f, py + 380.0f, 1.9f, sw, sh, 0.9f, 0.9f, 0.9f);
+                  }
+
+                  Rect(px + 40.0f, py + 415.0f, mw - 80.0f, 42.0f, sw, sh, 0.14f, 0.14f, 0.14f, 0.9f);
+                  DrawText("MAIN MENU", px + 135.0f, py + 428.0f, 2.4f, sw, sh, 1.0f, 1.0f, 1.0f);
+                  if (click && ClickIn(cx, cy, px + 40.0f, py + 415.0f, mw - 80.0f, 42.0f) && fn_load_scene) {
+                      g_pause_open = false; if (fn_tscale) fn_tscale(1.0f); fn_load_scene(0);
+                  }
+              }
+
+              if (g_reshade_open) {
+                  Rect(25.0f, 70.0f, 380.0f, 310.0f, sw, sh, 0.03f, 0.03f, 0.03f, 0.94f);
+                  DrawText("RESHADE VISUALS", 45.0f, 90.0f, 2.4f, sw, sh, 1.0f, 1.0f, 1.0f);
+
+                  Rect(45.0f, 135.0f, 340.0f, 38.0f, sw, sh, g_hollow_bright ? 0.25f : 0.12f, g_hollow_bright ? 0.35f : 0.12f, 0.15f, 0.9f);
+                  DrawText(g_hollow_bright ? "HOLLOW BRIGHT: ON" : "HOLLOW BRIGHT: OFF", 58.0f, 146.0f, 2.1f, sw, sh, 1.0f, 1.0f, 1.0f);
+                  if (click && ClickIn(cx, cy, 45.0f, 135.0f, 340.0f, 38.0f)) g_hollow_bright = !g_hollow_bright;
+
+                  Rect(45.0f, 185.0f, 340.0f, 38.0f, sw, sh, g_magic_bloom ? 0.25f : 0.12f, g_magic_bloom ? 0.35f : 0.12f, 0.15f, 0.9f);
+                  DrawText(g_magic_bloom ? "MAGIC BLOOM: ON" : "MAGIC BLOOM: OFF", 58.0f, 196.0f, 2.1f, sw, sh, 1.0f, 1.0f, 1.0f);
+                  if (click && ClickIn(cx, cy, 45.0f, 185.0f, 340.0f, 38.0f)) g_magic_bloom = !g_magic_bloom;
+
                   Rect(45.0f, 235.0f, 340.0f, 38.0f, sw, sh, g_shotgun_glow ? 0.25f : 0.12f, g_shotgun_glow ? 0.35f : 0.12f, 0.15f, 0.9f);
                   DrawText(g_shotgun_glow ? "SHOTGUN GLOW: ON" : "SHOTGUN GLOW: OFF", 58.0f, 246.0f, 2.1f, sw, sh, 1.0f, 1.0f, 1.0f);
                   if (click && ClickIn(cx, cy, 45.0f, 235.0f, 340.0f, 38.0f)) g_shotgun_glow = !g_shotgun_glow;
@@ -332,9 +433,7 @@ jobs:
                       if (g_pause_open) g_reshade_open = false;
                       if (fn_tscale) fn_tscale(g_pause_open ? 0.0f : 1.0f);
                   }
-                  if (fn_keydown(9) && !g_pause_open) {
-                      g_reshade_open = !g_reshade_open;
-                  }
+                  if (fn_keydown(9) && !g_pause_open) g_reshade_open = !g_reshade_open;
                   if (fn_keydown(k_crouch) && !g_pause_open) g_crouching = !g_crouching;
                   if (fn_keydown(k_faststand) && !g_pause_open && g_crouching) g_crouching = false;
                   if (fn_keydown(k_restart) && !g_pause_open && fn_load_scene) {
