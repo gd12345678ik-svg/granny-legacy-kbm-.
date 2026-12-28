@@ -15,9 +15,10 @@ jobs:
           pip install -q gdown
           gdown 1Fieh976vrApGH2xCjPYqIOaNApz4p5oD -O base.apk
           unzip -q base.apk -d apk_ext
-          gh release download --pattern "*net6-linux*" -R Perfare/Il2CppDumper
+          gh release download --pattern "*net6*" -R Perfare/Il2CppDumper
+          rm -f *win*.zip
           unzip -q Il2CppDumper*.zip -d dumper
-          chmod +x dumper/Il2CppDumper
-          ./dumper/Il2CppDumper apk_ext/lib/arm64-v8a/libil2cpp.so apk_ext/assets/bin/Data/Managed/Metadata/global-metadata.dat dump_out
+          mkdir -p dump_out
+          dotnet dumper/Il2CppDumper.dll apk_ext/lib/arm64-v8a/libil2cpp.so apk_ext/assets/bin/Data/Managed/Metadata/global-metadata.dat dump_out
           echo "=== KEY CLASSES ==="
           grep -E "public class " dump_out/dump.cs | grep -iE "player|crouch|pick|drop|pause|option|visual|fov|look|cam|menu|gun|shotgun|game" | head -n 60
