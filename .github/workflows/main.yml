@@ -20,57 +20,44 @@ jobs:
           #include <dlfcn.h>
           #include <pthread.h>
           #include <unistd.h>
-          #include <cstring>
-          #include <cstdio>
 
           typedef void* (*t_il2cpp_domain_get)();
           typedef void* (*t_il2cpp_thread_attach)(void* domain);
           typedef void* (*t_il2cpp_resolve_icall)(const char* name);
-
           typedef void* (*t_Camera_get_main)();
           typedef void (*t_Camera_set_fieldOfView)(void* cam, float fov);
           typedef bool (*t_Input_GetKeyDownInt)(int key);
           typedef void (*t_Time_set_timeScale)(float scale);
 
-          static void* h_il2cpp = nullptr;
-          static t_il2cpp_domain_get fn_domain_get = nullptr;
-          static t_il2cpp_thread_attach fn_thread_attach = nullptr;
-          static t_il2cpp_resolve_icall fn_resolve_icall = nullptr;
-
           static void* MainLoop(void*) {
-              while (!h_il2cpp) {
-                  h_il2cpp = dlopen("libil2cpp.so", RTLD_NOLOAD);
-                  if (!h_il2cpp) h_il2cpp = dlopen("libil2cpp.so", RTLD_LAZY);
+              void* h = nullptr;
+              while (!h) {
+                  h = dlopen("libil2cpp.so", RTLD_NOLOAD);
+                  if (!h) h = dlopen("libil2cpp.so", RTLD_LAZY);
                   usleep(200000);
               }
               sleep(3);
+              auto domain_get = (t_il2cpp_domain_get)dlsym(h, "il2cpp_domain_get");
+              auto thread_attach = (t_il2cpp_thread_attach)dlsym(h, "il2cpp_thread_attach");
+              auto resolve = (t_il2cpp_resolve_icall)dlsym(h, "il2cpp_resolve_icall");
+              if (!domain_get || !thread_attach || !resolve) return nullptr;
+              void* dom = domain_get();
+              if (dom) thread_attach(dom);
 
-              fn_domain_get = (t_il2cpp_domain_get)dlsym(h_il2cpp, "il2cpp_domain_get");
-              fn_thread_attach = (t_il2cpp_thread_attach)dlsym(h_il2cpp, "il2cpp_thread_attach");
-              fn_resolve_icall = (t_il2cpp_resolve_icall)dlsym(h_il2cpp, "il2cpp_resolve_icall");
+              auto cam_main = (t_Camera_get_main)resolve("UnityEngine.Camera::get_main()");
+              auto cam_fov = (t_Camera_set_fieldOfView)resolve("UnityEngine.Camera::set_fieldOfView(System.Single)");
+              auto key_down = (t_Input_GetKeyDownInt)resolve("UnityEngine.Input::GetKeyDownInt(UnityEngine.KeyCode)");
+              auto time_scale = (t_Time_set_timeScale)resolve("UnityEngine.Time::set_timeScale(System.Single)");
 
-              if (!fn_domain_get || !fn_thread_attach || !fn_resolve_icall) return nullptr;
-              void* domain = fn_domain_get();
-              if (domain) fn_thread_attach(domain);
-
-              auto cam_main = (t_Camera_get_main)fn_resolve_icall("UnityEngine.Camera::get_main()");
-              auto cam_set_fov = (t_Camera_set_fieldOfView)fn_resolve_icall("UnityEngine.Camera::set_fieldOfView(System.Single)");
-              auto key_down = (t_Input_GetKeyDownInt)fn_resolve_icall("UnityEngine.Input::GetKeyDownInt(UnityEngine.KeyCode)");
-              auto time_scale = (t_Time_set_timeScale)fn_resolve_icall("UnityEngine.Time::set_timeScale(System.Single)");
-
-              float targetFOV = 105.0f;
               bool paused = false;
-
               while (true) {
-                  if (cam_main && cam_set_fov) {
+                  if (cam_main && cam_fov) {
                       void* c = cam_main();
-                      if (c) cam_set_fov(c, targetFOV);
+                      if (c) cam_fov(c, 105.0f);
                   }
-                  if (key_down && time_scale) {
-                      if (key_down(27)) {
-                          paused = !paused;
-                          time_scale(paused ? 0.0f : 1.0f);
-                      }
+                  if (key_down && time_scale && key_down(27)) {
+                      paused = !paused;
+                      time_scale(paused ? 0.0f : 1.0f);
                   }
                   usleep(16000);
               }
@@ -85,10 +72,8 @@ jobs:
           EOF
 
           NDK_CLANG=$(find /usr/local/lib/android/sdk/ndk -name "aarch64-linux-android*-clang++" | sort -V | tail -n 1)
-          echo "Using NDK compiler: $NDK_CLANG"
           mkdir -p out_lib/arm64-v8a
           "$NDK_CLANG" -shared -fPIC -O2 mod.cpp -o out_lib/arm64-v8a/libmodkbm.so -llog -ldl
-          ls -lh out_lib/arm64-v8a/libmodkbm.so
 
       - name: Download Base APK, Hook Smali & Sign
         run: |
@@ -98,7 +83,6 @@ jobs:
           python3 -c '
           import glob
           upa = glob.glob("decoded_apk/**/UnityPlayerActivity.smali", recursive=True)[0]
-          print("Patching:", upa)
           with open(upa, "r") as f:
               lines = f.read().splitlines()
           out = []
@@ -117,12 +101,13 @@ jobs:
                   injected = True
           with open(upa, "w") as f:
               f.write("\n".join(out) + "\n")
-          print("Hook injected:", injected)
           '
-          apktool b decoded_apk -o temp_rebuilt.apk || true
+          apktool b decoded_apk -o temp_rebuilt.apk
           mkdir -p rebuilt_all patch_dir/lib
-          unzip -q -o temp_rebuilt.apk -d rebuilt_all || true
-          cp -f rebuilt_all/classes*.dex patch_dir/
+          set +e
+          unzip -q -o temp_rebuilt.apk -d rebuilt_all
+          set -e
+          find rebuilt_all -maxdepth 2 -name "classes*.dex" -exec cp -f {} patch_dir/ \;
           cp -r out_lib/arm64-v8a patch_dir/lib/
 
           cp base.apk unsigned.apk
@@ -142,4 +127,3 @@ jobs:
         with:
           name: GrannyLegacyKBM-Native-APK
           path: GrannyLegacyKBM-v1.3.3.apk
-
