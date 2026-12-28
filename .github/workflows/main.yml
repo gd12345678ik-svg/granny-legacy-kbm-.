@@ -34,7 +34,6 @@ jobs:
           #include <EGL/egl.h>
           #include <GLES3/gl3.h>
           #include <android/input.h>
-          #include <android/keycodes.h>
 
           static void* h_orig = nullptr;
           static void* h_il2cpp = nullptr;
@@ -43,18 +42,27 @@ jobs:
           static float g_sens = 2.5f;
           static float g_vol = 1.0f;
           static float g_fov = 105.0f;
+          static bool g_timer_on = true;
+          static float g_timer_sec = 0.0f;
           static bool g_pause_open = false;
+          static bool g_controls_open = false;
           static bool g_reshade_open = false;
           static bool g_hollow_bright = true;
           static bool g_magic_bloom = false;
-          static bool g_keys[512] = {false};
-          static bool g_mouse[8] = {false};
-          static float g_mouse_dx = 0.0f, g_mouse_dy = 0.0f;
+          static bool g_shotgun_glow = true;
+          static bool g_sharpen = false;
+
           static float g_rot_x = 0.0f, g_rot_y = 0.0f;
           static bool g_crouching = false;
+          static int g_rebinding = -1;
+
+          // Настраиваемые KeyCode Unity
+          static int k_fwd = 119, k_back = 115, k_left = 97, k_right = 100;
+          static int k_use = 101, k_drop = 32, k_crouch = 99, k_faststand = 98, k_restart = 118;
 
           struct Vec3 { float x, y, z; };
           struct Quat { float x, y, z, w; };
+          struct Il2CppString { void* klass; void* monitor; int32_t length; uint16_t chars[64]; };
 
           typedef void* (*t_dom_get)();
           typedef void* (*t_thr_att)(void*);
@@ -66,8 +74,14 @@ jobs:
           typedef void (*t_trans_set_pos)(void*, Vec3*);
           typedef void (*t_trans_set_rot)(void*, Quat*);
           typedef void (*t_time_scale)(float);
+          typedef float (*t_time_dt)();
           typedef void (*t_set_vol)(float);
           typedef void (*t_load_scene)(int);
+          typedef int (*t_active_scene)();
+          typedef bool (*t_key_int)(int);
+          typedef bool (*t_mouse_btn)(int);
+          typedef float (*t_get_axis)(Il2CppString*);
+          typedef void (*t_mouse_pos)(Vec3*);
 
           static t_cam_main fn_cam = nullptr;
           static t_cam_fov fn_fov = nullptr;
@@ -76,8 +90,24 @@ jobs:
           static t_trans_set_pos fn_set_pos = nullptr;
           static t_trans_set_rot fn_set_rot = nullptr;
           static t_time_scale fn_tscale = nullptr;
+          static t_time_dt fn_dt = nullptr;
           static t_set_vol fn_vol = nullptr;
           static t_load_scene fn_load_scene = nullptr;
+          static t_active_scene fn_active_scene = nullptr;
+          static t_key_int fn_key = nullptr;
+          static t_key_int fn_keydown = nullptr;
+          static t_mouse_btn fn_mbtn = nullptr;
+          static t_mouse_btn fn_mbtndown = nullptr;
+          static t_get_axis fn_axis = nullptr;
+          static t_mouse_pos fn_mpos = nullptr;
+
+          static Il2CppString s_mx, s_my;
+          static void MakeStr(Il2CppString* s, const char* txt) {
+              int len = strlen(txt);
+              s->length = len;
+              for (int i = 0; i < len; i++) s->chars[i] = (uint16_t)txt[i];
+              s->chars[len] = 0;
+          }
 
           static void LoadOrig() {
               if (!h_orig) h_orig = dlopen("libmain_orig.so", RTLD_NOW | RTLD_GLOBAL);
@@ -134,68 +164,116 @@ jobs:
               glDisableVertexAttribArray(0);
           }
 
-          static void KeyBox(float x, float y, float w, float h, float sw, float sh, bool on) {
-              if (on) Rect(x, y, w, h, sw, sh, 0.95f, 0.95f, 0.95f, 0.85f);
-              else Rect(x, y, w, h, sw, sh, 0.08f, 0.08f, 0.08f, 0.55f);
+          // Пиксельный шрифт 5x7 для английских букв и цифр
+          static void DrawGlyph(char ch, float x, float y, float sc, float sw, float sh, float r, float g, float b) {
+              const uint8_t* g5 = nullptr;
+              static const uint8_t font[][7] = {
+                  {14,17,17,31,17,17,17}, // A 0
+                  {30,17,17,30,17,17,30}, // B 1
+                  {14,17,16,16,16,17,14}, // C 2
+                  {28,18,17,17,17,18,28}, // D 3
+                  {31,16,16,30,16,16,31}, // E 4
+                  {31,16,16,30,16,16,16}, // F 5
+                  {14,17,16,23,17,17,15}, // G 6
+                  {17,17,17,31,17,17,17}, // H 7
+                  {14,4,4,4,4,4,14},      // I 8
+                  {7,2,2,2,2,18,12},      // J 9
+                  {17,18,20,24,20,18,17}, // K 10
+                  {16,16,16,16,16,16,31}, // L 11
+                  {17,27,21,21,17,17,17}, // M 12
+                  {17,25,21,19,17,17,17}, // N 13
+                  {14,17,17,17,17,17,14}, // O 14
+                  {30,17,17,30,16,16,16}, // P 15
+                  {14,17,17,17,21,18,13}, // Q 16
+                  {30,17,17,30,20,18,17}, // R 17
+                  {15,16,16,14,1,1,30},   // S 18
+                  {31,4,4,4,4,4,4},       // T 19
+                  {17,17,17,17,17,17,14}, // U 20
+                  {17,17,17,17,17,10,4},  // V 21
+                  {17,17,17,21,21,27,17}, // W 22
+                  {17,17,10,4,10,17,17},  // X 23
+                  {17,17,10,4,4,4,4},     // Y 24
+                  {31,1,2,4,8,16,31},     // Z 25
+                  {14,17,19,21,25,17,14}, // 0 26
+                  {4,12,4,4,4,4,14},      // 1 27
+                  {14,17,1,6,8,16,31},    // 2 28
+                  {30,1,1,14,1,1,30},     // 3 29
+                  {2,6,10,18,31,2,2},     // 4 30
+                  {31,16,30,1,1,17,14},   // 5 31
+                  {14,16,30,17,17,17,14}, // 6 32
+                  {31,1,2,4,8,8,8},       // 7 33
+                  {14,17,17,14,17,17,14}, // 8 34
+                  {14,17,17,15,1,1,14},   // 9 35
+                  {0,0,10,21,0,0,0},      // ~ 36
+                  {0,4,0,0,0,4,0},        // : 37
+                  {0,0,0,0,0,12,12},      // . 38
+                  {0,0,0,14,0,0,0},       // - 39
+                  {0,4,4,31,4,4,0}        // + 40
+              };
+              if (ch >= 'A' && ch <= 'Z') g5 = font[ch - 'A'];
+              else if (ch >= 'a' && ch <= 'z') g5 = font[ch - 'a'];
+              else if (ch >= '0' && ch <= '9') g5 = font[26 + (ch - '0')];
+              else if (ch == '~') g5 = font[36];
+              else if (ch == ':') g5 = font[37];
+              else if (ch == '.') g5 = font[38];
+              else if (ch == '-') g5 = font[39];
+              else if (ch == '+') g5 = font[40];
+              if (!g5) return;
+              for (int row = 0; row < 7; row++) {
+                  for (int col = 0; col < 5; col++) {
+                      if (g5[row] & (1 << (4 - col)))
+                          Rect(x + col * sc, y + row * sc, sc, sc, sw, sh, r, g, b, 1.0f);
+                  }
+              }
           }
 
-          static void RenderHUD(float sw, float sh) {
-              GLint prev_prog = 0, prev_abuf = 0, prev_ebuf = 0, prev_vao = 0;
-              GLboolean prev_blend = glIsEnabled(GL_BLEND);
-              GLboolean prev_depth = glIsEnabled(GL_DEPTH_TEST);
-              GLboolean prev_cull = glIsEnabled(GL_CULL_FACE);
-              glGetIntegerv(GL_CURRENT_PROGRAM, &prev_prog);
-              glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &prev_abuf);
-              glGetIntegerv(GL_ELEMENT_ARRAY_BUFFER_BINDING, &prev_ebuf);
-              glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &prev_vao);
-
-              glBindVertexArray(0);
-              glBindBuffer(GL_ARRAY_BUFFER, 0);
-              glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
-              glDisable(GL_DEPTH_TEST);
-              glDisable(GL_CULL_FACE);
-              glEnable(GL_BLEND);
-              glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-
-              if (g_hollow_bright) Rect(0, 0, sw, sh, sw, sh, 0.85f, 0.90f, 1.0f, 0.07f);
-              if (g_magic_bloom) Rect(0, 0, sw, sh, sw, sh, 1.0f, 0.94f, 0.82f, 0.08f);
-              Rect(sw * 0.5f - 2.0f, sh * 0.5f - 2.0f, 4.0f, 4.0f, sw, sh, 1.0f, 1.0f, 1.0f, 0.9f);
-
-              float s = 34.0f, gap = 4.0f, sx = sw - 330.0f, sy = sh - 210.0f;
-              int r1[] = { AKEYCODE_GRAVE, AKEYCODE_1, AKEYCODE_2, AKEYCODE_3, AKEYCODE_4, AKEYCODE_5 };
-              for (int i = 0; i < 6; i++) KeyBox(sx + i * (s + gap), sy, s, s, sw, sh, g_keys[r1[i]]);
-
-              float y2 = sy + s + gap, x2 = sx + s * 1.4f + gap;
-              KeyBox(sx, y2, s * 1.4f, s, sw, sh, g_keys[AKEYCODE_TAB]);
-              int r2[] = { AKEYCODE_Q, AKEYCODE_W, AKEYCODE_E, AKEYCODE_R, AKEYCODE_T };
-              for (int i = 0; i < 5; i++) KeyBox(x2 + i * (s + gap), y2, s, s, sw, sh, g_keys[r2[i]]);
-
-              float y3 = y2 + s + gap, x3 = sx + s * 1.7f + gap;
-              int r3[] = { AKEYCODE_A, AKEYCODE_S, AKEYCODE_D, AKEYCODE_F, AKEYCODE_G };
-              for (int i = 0; i < 5; i++) KeyBox(x3 + i * (s + gap), y3, s, s, sw, sh, g_keys[r3[i]]);
-
-              float y4 = y3 + s + gap, x4 = sx + s * 1.9f + gap;
-              KeyBox(sx, y4, s * 1.9f, s, sw, sh, g_keys[AKEYCODE_SHIFT_LEFT]);
-              int r4[] = { AKEYCODE_Z, AKEYCODE_X, AKEYCODE_C, AKEYCODE_V, AKEYCODE_B };
-              for (int i = 0; i < 5; i++) KeyBox(x4 + i * (s + gap), y4, s, s, sw, sh, g_keys[r4[i]]);
-
-              float y5 = y4 + s + gap;
-              KeyBox(sx, y5, s * 1.5f, s, sw, sh, g_keys[AKEYCODE_CTRL_LEFT]);
-              KeyBox(sx + s * 1.5f + gap, y5, s * 1.4f, s, sw, sh, g_keys[AKEYCODE_ALT_LEFT]);
-              KeyBox(sx + s * 2.9f + gap * 2, y5, s * 3.8f, s, sw, sh, g_keys[AKEYCODE_SPACE]);
-
-              float mx = sx + 258.0f, my = sy + 22.0f;
-              KeyBox(mx, my, 24.0f, 40.0f, sw, sh, g_mouse[0]);
-              KeyBox(mx + 27.0f, my, 24.0f, 40.0f, sw, sh, g_mouse[1]);
-              KeyBox(mx, my + 43.0f, 51.0f, 58.0f, sw, sh, g_mouse[2]);
-
-              if (g_pause_open) {
-                  float mw = 380.0f, mh = 430.0f, px = (sw - mw) * 0.5f, py = (sh - mh) * 0.5f;
-                  Rect(px, py, mw, mh, sw, sh, 0.03f, 0.03f, 0.03f, 0.94f);
-                  Rect(px + 80.0f, py + 230.0f, mw - 160.0f, 38.0f, sw, sh, 0.95f, 0.80f, 0.10f, 0.95f);
+          static void DrawText(const char* txt, float x, float y, float sc, float sw, float sh, float r, float g, float b) {
+              float cx = x;
+              for (int i = 0; txt[i]; i++) {
+                  if (txt[i] != ' ') DrawGlyph(txt[i], cx, y, sc, sw, sh, r, g, b);
+                  cx += 6.0f * sc;
               }
-              if (g_reshade_open) {
-                  Rect(25.0f, 70.0f, 340.0f, 290.0f, sw, sh, 0.03f, 0.03f, 0.03f, 0.94f);
+          }
+
+          static void KeyCap(float x, float y, float w, float h, const char* lbl, int kc, float sw, float sh) {
+              bool on = (fn_key && kc > 0) ? fn_key(kc) : false;
+              if (on) Rect(x, y, w, h, sw, sh, 0.95f, 0.95f, 0.95f, 0.90f);
+              else Rect(x, y, w, h, sw, sh, 0.08f, 0.08f, 0.08f, 0.65f);
+              float sc = 2.2f;
+              float tw = strlen(lbl) * 6.0f * sc;
+              float tx = x + (w - tw) * 0.5f;
+              float ty = y + (h - 7.0f * sc) * 0.5f;
+              if (on) DrawText(lbl, tx, ty, sc, sw, sh, 0.05f, 0.05f, 0.05f);
+              else DrawText(lbl, tx, ty, sc, sw, sh, 1.0f, 1.0f, 1.0f);
+          }
+
+          static void MouseCap(float x, float y, float w, float h, const char* lbl, int btn, float sw, float sh) {
+              bool on = (fn_mbtn && btn >= 0) ? fn_mbtn(btn) : false;
+              if (on) Rect(x, y, w, h, sw, sh, 0.95f, 0.95f, 0.95f, 0.90f);
+              else Rect(x, y, w, h, sw, sh, 0.08f, 0.08f, 0.08f, 0.65f);
+              if (lbl[0]) {
+                  float sc = 1.8f;
+                  float tw = strlen(lbl) * 6.0f * sc;
+                  DrawText(lbl, x + (w - tw) * 0.5f, y + (h - 7.0f * sc) * 0.5f, sc, sw, sh, on ? 0.05f : 1.0f, on ? 0.05f : 1.0f, on ? 0.05f : 1.0f);
+              }
+          }
+
+          static bool ClickIn(float mx, float my, float x, float y, float w, float h) {
+              return (mx >= x && mx <= x + w && my >= y && my <= y + h);
+          }
+                  Rect(45.0f, 235.0f, 340.0f, 38.0f, sw, sh, g_shotgun_glow ? 0.25f : 0.12f, g_shotgun_glow ? 0.35f : 0.12f, 0.15f, 0.9f);
+                  DrawText(g_shotgun_glow ? "SHOTGUN GLOW: ON" : "SHOTGUN GLOW: OFF", 58.0f, 246.0f, 2.1f, sw, sh, 1.0f, 1.0f, 1.0f);
+                  if (click && ClickIn(cx, cy, 45.0f, 235.0f, 340.0f, 38.0f)) g_shotgun_glow = !g_shotgun_glow;
+
+                  char fbuf[32];
+                  snprintf(fbuf, sizeof(fbuf), "FOV: %.0f", g_fov);
+                  DrawText(fbuf, 45.0f, 298.0f, 2.2f, sw, sh, 1.0f, 1.0f, 1.0f);
+                  Rect(260.0f, 290.0f, 50.0f, 36.0f, sw, sh, 0.2f, 0.2f, 0.2f, 0.9f);
+                  DrawText("-", 278.0f, 298.0f, 2.4f, sw, sh, 1.0f, 1.0f, 1.0f);
+                  if (click && ClickIn(cx, cy, 260.0f, 290.0f, 50.0f, 36.0f) && g_fov > 60.0f) g_fov -= 5.0f;
+                  Rect(325.0f, 290.0f, 50.0f, 36.0f, sw, sh, 0.2f, 0.2f, 0.2f, 0.9f);
+                  DrawText("+", 343.0f, 298.0f, 2.4f, sw, sh, 1.0f, 1.0f, 1.0f);
+                  if (click && ClickIn(cx, cy, 325.0f, 290.0f, 50.0f, 36.0f) && g_fov < 120.0f) g_fov += 5.0f;
               }
 
               glBindVertexArray(prev_vao);
@@ -206,6 +284,7 @@ jobs:
               if (prev_depth) glEnable(GL_DEPTH_TEST);
               if (prev_cull) glEnable(GL_CULL_FACE);
           }
+
           typedef EGLBoolean (*t_eglSwapBuffers)(EGLDisplay, EGLSurface);
           static t_eglSwapBuffers orig_eglSwapBuffers = nullptr;
 
@@ -230,36 +309,66 @@ jobs:
                           fn_set_pos = (t_trans_set_pos)ric("UnityEngine.Transform::set_position_Injected(UnityEngine.Vector3&)");
                           fn_set_rot = (t_trans_set_rot)ric("UnityEngine.Transform::set_rotation_Injected(UnityEngine.Quaternion&)");
                           fn_tscale = (t_time_scale)ric("UnityEngine.Time::set_timeScale(System.Single)");
+                          fn_dt = (t_time_dt)ric("UnityEngine.Time::get_deltaTime()");
                           fn_vol = (t_set_vol)ric("UnityEngine.AudioListener::set_volume(System.Single)");
                           fn_load_scene = (t_load_scene)ric("UnityEngine.SceneManagement.SceneManager::LoadScene(System.Int32)");
+                          fn_active_scene = (t_active_scene)ric("UnityEngine.SceneManagement.SceneManager::GetActiveScene_Injected(UnityEngine.SceneManagement.Scene&)");
+                          fn_key = (t_key_int)ric("UnityEngine.Input::GetKeyInt(UnityEngine.KeyCode)");
+                          fn_keydown = (t_key_int)ric("UnityEngine.Input::GetKeyDownInt(UnityEngine.KeyCode)");
+                          fn_mbtn = (t_mouse_btn)ric("UnityEngine.Input::GetMouseButton(System.Int32)");
+                          fn_mbtndown = (t_mouse_btn)ric("UnityEngine.Input::GetMouseButtonDown(System.Int32)");
+                          fn_axis = (t_get_axis)ric("UnityEngine.Input::GetAxis(System.String)");
+                          fn_mpos = (t_mouse_pos)ric("UnityEngine.Input::get_mousePosition_Injected(UnityEngine.Vector3&)");
+                          MakeStr(&s_mx, "Mouse X");
+                          MakeStr(&s_my, "Mouse Y");
                           g_ready = true;
                       }
                   }
               }
 
+              if (g_ready && fn_keydown) {
+                  if (fn_keydown(27)) {
+                      g_pause_open = !g_pause_open;
+                      if (g_pause_open) g_reshade_open = false;
+                      if (fn_tscale) fn_tscale(g_pause_open ? 0.0f : 1.0f);
+                  }
+                  if (fn_keydown(9) && !g_pause_open) {
+                      g_reshade_open = !g_reshade_open;
+                  }
+                  if (fn_keydown(k_crouch) && !g_pause_open) g_crouching = !g_crouching;
+                  if (fn_keydown(k_faststand) && !g_pause_open && g_crouching) g_crouching = false;
+                  if (fn_keydown(k_restart) && !g_pause_open && fn_load_scene) {
+                      g_timer_sec = 0.0f;
+                      fn_load_scene(1);
+                  }
+              }
+
+              bool in_game = (fn_active_scene ? (fn_active_scene() > 0) : false);
+              if (g_ready && in_game && !g_pause_open && fn_dt) g_timer_sec += fn_dt();
+
               if (g_ready && fn_cam && fn_fov) {
                   void* c = fn_cam();
                   if (c) {
-                      fn_fov(c, g_fov);
-                      if (fn_trans && fn_get_pos && fn_set_pos && fn_set_rot && !g_pause_open && !g_reshade_open) {
+                      fn_fov(c, in_game ? g_fov : 60.0f);
+                      if (in_game && fn_trans && fn_get_pos && fn_set_pos && fn_set_rot && !g_pause_open && !g_reshade_open) {
                           void* tr = fn_trans(c);
                           if (tr) {
-                              g_rot_y += g_mouse_dx * g_sens * 0.15f;
-                              g_rot_x += g_mouse_dy * g_sens * 0.15f;
-                              if (g_rot_x > 85.0f) g_rot_x = 85.0f;
-                              if (g_rot_x < -85.0f) g_rot_x = -85.0f;
-                              g_mouse_dx = 0.0f; g_mouse_dy = 0.0f;
-
+                              if (fn_axis) {
+                                  g_rot_y += fn_axis(&s_mx) * g_sens * 2.0f;
+                                  g_rot_x -= fn_axis(&s_my) * g_sens * 2.0f;
+                                  if (g_rot_x > 85.0f) g_rot_x = 85.0f;
+                                  if (g_rot_x < -85.0f) g_rot_x = -85.0f;
+                              }
                               Quat q = EulerToQuat(g_rot_x, g_rot_y);
                               fn_set_rot(tr, &q);
 
-                              float fwd = (g_keys[AKEYCODE_W] ? 1.0f : 0.0f) - (g_keys[AKEYCODE_S] ? 1.0f : 0.0f);
-                              float str = (g_keys[AKEYCODE_D] ? 1.0f : 0.0f) - (g_keys[AKEYCODE_A] ? 1.0f : 0.0f);
+                              float fwd = ((fn_key && fn_key(k_fwd)) ? 1.0f : 0.0f) - ((fn_key && fn_key(k_back)) ? 1.0f : 0.0f);
+                              float str = ((fn_key && fn_key(k_right)) ? 1.0f : 0.0f) - ((fn_key && fn_key(k_left)) ? 1.0f : 0.0f);
                               if (fwd != 0.0f || str != 0.0f) {
                                   Vec3 pos;
                                   fn_get_pos(tr, &pos);
                                   float yaw_rad = g_rot_y * 0.01745329f;
-                                  float spd = g_crouching ? 0.035f : 0.07f;
+                                  float spd = g_crouching ? 0.04f : 0.08f;
                                   pos.x += (sinf(yaw_rad) * fwd + cosf(yaw_rad) * str) * spd;
                                   pos.z += (cosf(yaw_rad) * fwd - sinf(yaw_rad) * str) * spd;
                                   fn_set_pos(tr, &pos);
@@ -272,49 +381,6 @@ jobs:
 
               if (w > 0 && h > 0) RenderHUD((float)w, (float)h);
               return orig_eglSwapBuffers(dpy, surf);
-          }
-          typedef int32_t (*t_AInputQueue_getEvent)(AInputQueue*, AInputEvent**);
-          static t_AInputQueue_getEvent orig_getEvent = nullptr;
-          static float g_last_mx = -1.0f, g_last_my = -1.0f;
-
-          static int32_t my_getEvent(AInputQueue* q, AInputEvent** ev) {
-              int32_t r = orig_getEvent(q, ev);
-              if (r >= 0 && ev && *ev) {
-                  int32_t t = AInputEvent_getType(*ev);
-                  if (t == AINPUT_EVENT_TYPE_KEY) {
-                      int32_t c = AKeyEvent_getKeyCode(*ev), a = AKeyEvent_getAction(*ev);
-                      if (c >= 0 && c < 512) {
-                          if (a == AKEY_EVENT_ACTION_DOWN && !g_keys[c]) {
-                              if (c == AKEYCODE_ESCAPE) {
-                                  g_pause_open = !g_pause_open;
-                                  if (g_pause_open) g_reshade_open = false;
-                                  if (fn_tscale) fn_tscale(g_pause_open ? 0.0f : 1.0f);
-                              } else if (c == AKEYCODE_TAB && !g_pause_open) {
-                                  g_reshade_open = !g_reshade_open;
-                              } else if (c == AKEYCODE_C && !g_pause_open) {
-                                  g_crouching = !g_crouching;
-                              } else if (c == AKEYCODE_B && !g_pause_open && g_crouching) {
-                                  g_crouching = false;
-                              } else if (c == AKEYCODE_V && !g_pause_open && fn_load_scene) {
-                                  fn_load_scene(1);
-                              }
-                          }
-                          g_keys[c] = (a == AKEY_EVENT_ACTION_DOWN);
-                      }
-                  } else if (t == AINPUT_EVENT_TYPE_MOTION) {
-                      int32_t b = AMotionEvent_getButtonState(*ev);
-                      g_mouse[0] = (b & AMOTION_EVENT_BUTTON_PRIMARY) != 0;
-                      g_mouse[1] = (b & AMOTION_EVENT_BUTTON_SECONDARY) != 0;
-                      g_mouse[2] = (b & AMOTION_EVENT_BUTTON_TERTIARY) != 0;
-                      float mx = AMotionEvent_getX(*ev, 0), my = AMotionEvent_getY(*ev, 0);
-                      if (g_last_mx >= 0.0f) {
-                          g_mouse_dx += (mx - g_last_mx);
-                          g_mouse_dy += (my - g_last_my);
-                      }
-                      g_last_mx = mx; g_last_my = my;
-                  }
-              }
-              return r;
           }
 
           static void HookPLT(const char* libname, const char* sym, void* hook, void** orig) {
@@ -348,13 +414,12 @@ jobs:
                       }
                   }
                   return 0;
-              }, (void*[]){ (void*)libname, (void*)sym, hook, orig });
+              }, (void*[]){ (void*)libname, (const char*)sym, hook, orig });
           }
 
           static void* SetupHooks(void*) {
               while (!dlopen("libunity.so", RTLD_NOLOAD)) usleep(100000);
               HookPLT("libunity.so", "eglSwapBuffers", (void*)my_eglSwapBuffers, (void**)&orig_eglSwapBuffers);
-              HookPLT("libunity.so", "AInputQueue_getEvent", (void*)my_getEvent, (void**)&orig_getEvent);
               return nullptr;
           }
 
@@ -387,4 +452,3 @@ jobs:
         with:
           name: GrannyLegacyKBM-Full-APK
           path: GrannyLegacyKBM-v1.3.3.apk
-
