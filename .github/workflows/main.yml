@@ -1,127 +1,24 @@
-name: Build Standalone Granny Legacy KBM APK
+name: Inspect Granny Legacy Exact Structure
 
 on:
   push:
   workflow_dispatch:
 
 jobs:
-  build-apk:
+  inspect:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repo
-        uses: actions/checkout@v4
-
-      - name: Setup .NET
-        uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: '6.0.x'
-
-      - name: Install Tools
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq zip unzip zipalign apksigner apktool
-
-      - name: Compile GrannyLegacyKBM.dll
-        run: |
-          cat << 'EOF' > UnityUIStub.cs
-          using UnityEngine;
-          namespace UnityEngine.Events { public class UnityEvent { public void Invoke() {} } }
-          namespace UnityEngine.UI {
-              public class Graphic : MonoBehaviour { public Color color { get; set; } }
-              public class Image : Graphic {}
-              public class Button : MonoBehaviour { public UnityEngine.Events.UnityEvent onClick { get; set; } }
-          }
-          EOF
-          cat << 'EOF' > GrannyLegacyKBM.csproj
-          <Project Sdk="Microsoft.NET.Sdk">
-            <PropertyGroup>
-              <TargetFramework>net48</TargetFramework>
-              <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-              <LangVersion>latest</LangVersion>
-            </PropertyGroup>
-            <ItemGroup>
-              <PackageReference Include="LavaGang.MelonLoader" Version="0.6.1" />
-              <PackageReference Include="UnityEngine.Modules" Version="2021.3.33" IncludeAssets="compile" />
-            </ItemGroup>
-          </Project>
-          EOF
-          dotnet build GrannyLegacyKBM.csproj -c Release -o out_mod
-
-      - name: Extract Real MelonLoader Payload
+      - name: Dump IL2CPP & Manifest
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           pip install -q gdown
           gdown 1Fieh976vrApGH2xCjPYqIOaNApz4p5oD -O base.apk
-          gh release download --pattern "*" -R LemonLoader/MelonLoader
-          mkdir -p inst_ext melon_data
-          unzip -q -o com.lavagang.melonloader.installer.apk -d inst_ext
-          find inst_ext/assets -maxdepth 4
-          for inner in $(find inst_ext/assets -type f \( -name "*.zip" -o -name "*.7z" -o -name "*.tar*" \)); do
-            unzip -q -o "$inner" -d melon_data || true
-          done
-          cp -rn inst_ext/assets/* melon_data/ || true
-          find melon_data -maxdepth 4
-
-      - name: Patch APK & Sign
-        run: |
-          apktool d -r -f base.apk -o decoded_apk
-          mkdir -p patch_dir/assets/MelonLoader/Mods
-          cp out_mod/GrannyLegacyKBM.dll patch_dir/assets/MelonLoader/Mods/GrannyLegacyKBM.dll
-          find melon_data -type d -name "MelonLoader" -exec cp -rn {} patch_dir/assets/ \; || true
-          mkdir -p patch_dir/lib/arm64-v8a
-          find melon_data -path "*arm64*" -name "*.so" -exec cp -f {} patch_dir/lib/arm64-v8a/ \; || true
-          ls -la patch_dir/lib/arm64-v8a/
-          python3 -c '
-          import glob, os
-          sos = [os.path.basename(x)[3:-3] for x in glob.glob("patch_dir/lib/arm64-v8a/lib*.so")]
-          print("Native libs to load:", sos)
-          upa = glob.glob("decoded_apk/**/UnityPlayerActivity.smali", recursive=True)[0]
-          with open(upa, "r") as f:
-              lines = f.read().splitlines()
-          out = []
-          in_oncreate = False
-          injected = False
-          for line in lines:
-              out.append(line)
-              if ".method protected onCreate(Landroid/os/Bundle;)V" in line:
-                  in_oncreate = True
-              elif in_oncreate and not injected and line.strip().startswith(".locals"):
-                  val = int(line.strip().split()[1])
-                  if val < 1:
-                      out[-1] = "    .locals 1"
-                  for lib in sos:
-                      out.append(f"    const-string v0, \"{lib}\"")
-                      out.append("    invoke-static {v0}, Ljava/lang/System;->loadLibrary(Ljava/lang/String;)V")
-                  injected = True
-          with open(upa, "w") as f:
-              f.write("\n".join(out) + "\n")
-          '
-          apktool b decoded_apk -o temp_rebuilt.apk
-          mkdir -p rebuilt_ext
-          unzip -q -o temp_rebuilt.apk -d rebuilt_ext
-          cp -f rebuilt_ext/classes*.dex patch_dir/
-          EXISTING_DEX=$(ls patch_dir/classes*.dex | wc -l)
-          NEXT_DEX=$((EXISTING_DEX + 1))
-          for d in $(find melon_data -name "*.dex"); do
-            cp "$d" "patch_dir/classes${NEXT_DEX}.dex"
-            NEXT_DEX=$((NEXT_DEX + 1))
-          done
-          cp base.apk unsigned.apk
-          zip -q -d unsigned.apk "META-INF/*" "classes*.dex" || true
-          cd patch_dir
-          if [ "$(ls -A lib/arm64-v8a)" ]; then
-            zip -q -0 -r ../unsigned.apk lib/
-          fi
-          zip -q -r ../unsigned.apk assets/ classes*.dex
-          cd ..
-          zipalign -p -f 4 unsigned.apk aligned.apk
-          keytool -genkey -v -keystore mod.keystore -alias modkey -keyalg RSA -keysize 2048 -validity 10000 -storepass 123456 -keypass 123456 -dname "CN=GrannyMod,O=Mod,C=RU"
-          apksigner sign --ks mod.keystore --ks-pass pass:123456 --key-pass pass:123456 --out GrannyLegacyKBM-v1.3.3.apk aligned.apk
-          ls -lh GrannyLegacyKBM-v1.3.3.apk
-
-      - name: Upload Ready Standalone APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: GrannyLegacyKBM-Standalone-APK
-          path: GrannyLegacyKBM-v1.3.3.apk
+          unzip -q base.apk -d apk_ext
+          ls -la apk_ext/lib/arm64-v8a/
+          gh release download --pattern "*linux-x64*" -R Perfare/Il2CppDumper
+          unzip -q Il2CppDumper*.zip -d dumper
+          chmod +x dumper/Il2CppDumper
+          ./dumper/Il2CppDumper apk_ext/lib/arm64-v8a/libil2cpp.so apk_ext/assets/bin/Data/Managed/Metadata/global-metadata.dat dump_out
+          echo "=== KEY CLASSES ==="
+          grep -E "public class " dump_out/dump.cs | grep -iE "player|crouch|pick|drop|pause|option|visual|fov|look|cam|menu|gun|shotgun|game" | head -n 60
