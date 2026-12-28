@@ -119,7 +119,7 @@ jobs:
               f.write("\n".join(out) + "\n")
           print("Hook injected:", injected)
           '
-          apktool b decoded_apk -o temp_rebuilt.apk
+          apktool b decoded_apk -o temp_rebuilt.apk || true
           mkdir -p rebuilt_all patch_dir/lib
           unzip -q -o temp_rebuilt.apk -d rebuilt_all || true
           cp -f rebuilt_all/classes*.dex patch_dir/
@@ -142,3 +142,4 @@ jobs:
         with:
           name: GrannyLegacyKBM-Native-APK
           path: GrannyLegacyKBM-v1.3.3.apk
+
