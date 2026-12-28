@@ -121,7 +121,7 @@ jobs:
           '
           apktool b decoded_apk -o temp_rebuilt.apk
           mkdir -p rebuilt_all patch_dir/lib
-          unzip -q -o temp_rebuilt.apk -d rebuilt_all
+          unzip -q -o temp_rebuilt.apk -d rebuilt_all || true
           cp -f rebuilt_all/classes*.dex patch_dir/
           cp -r out_lib/arm64-v8a patch_dir/lib/
 
