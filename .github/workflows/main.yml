@@ -51,31 +51,35 @@ jobs:
         run: |
           pip install -q gdown
           gdown 1Fieh976vrApGH2xCjPYqIOaNApz4p5oD -O base.apk
-          mkdir -p work_apk
-          unzip -q base.apk -d work_apk
-          rm -rf work_apk/META-INF
           g1="https://github.com"
           g2="/LemonLoader/MelonLoader/releases/download/0.6.5.1/melon_data.zip"
           wget -q "${g1}${g2}" -O melon_data.zip
           unzip -q melon_data.zip -d melon_data
 
-      - name: Inject Loader, Mod & Sign APK
+      - name: Patch APK Directly & Sign
         run: |
-          mkdir -p work_apk/assets/MelonLoader/Mods
-          cp out_mod/GrannyLegacyKBM.dll work_apk/assets/MelonLoader/Mods/GrannyLegacyKBM.dll
-          cp -rn melon_data/assets/* work_apk/assets/ || true
-          cp -rn melon_data/lib/arm64-v8a/* work_apk/lib/arm64-v8a/ || true
-          NEXT_DEX=$(( $(ls work_apk/classes*.dex | wc -l) + 1 ))
+          cp base.apk unsigned.apk
+          zip -q -d unsigned.apk "META-INF/*" || true
+
+          mkdir -p patch_dir/assets/MelonLoader/Mods
+          cp out_mod/GrannyLegacyKBM.dll patch_dir/assets/MelonLoader/Mods/GrannyLegacyKBM.dll
+          cp -rn melon_data/assets/* patch_dir/assets/ || true
+
+          mkdir -p patch_dir/lib/arm64-v8a
+          cp -rn melon_data/lib/arm64-v8a/* patch_dir/lib/arm64-v8a/ || true
+
+          EXISTING_DEX=$(unzip -Z1 base.apk | grep -c "^classes.*\.dex$" || true)
+          NEXT_DEX=$((EXISTING_DEX + 1))
           for d in $(find melon_data -name "*.dex"); do
-            cp "$d" "work_apk/classes${NEXT_DEX}.dex"
+            cp "$d" "patch_dir/classes${NEXT_DEX}.dex"
             NEXT_DEX=$((NEXT_DEX + 1))
           done
-          cd work_apk
-          zip -q -r ../unsigned.apk .
-          zip -q -0 -u ../unsigned.apk AndroidManifest.xml resources.arsc
-          find lib -name "*.so" -exec zip -q -0 -u ../unsigned.apk {} +
-          find assets/bin/Data -maxdepth 1 -type f -exec zip -q -0 -u ../unsigned.apk {} + || true
+
+          cd patch_dir
+          zip -q -0 -r ../unsigned.apk lib/
+          zip -q -r ../unsigned.apk assets/ classes*.dex
           cd ..
+
           zipalign -p -f 4 unsigned.apk aligned.apk
           keytool -genkey -v -keystore mod.keystore -alias modkey -keyalg RSA -keysize 2048 -validity 10000 -storepass 123456 -keypass 123456 -dname "CN=GrannyMod,O=Mod,C=RU"
           apksigner sign --ks mod.keystore --ks-pass pass:123456 --key-pass pass:123456 --out GrannyLegacyKBM-v1.3.3.apk aligned.apk
