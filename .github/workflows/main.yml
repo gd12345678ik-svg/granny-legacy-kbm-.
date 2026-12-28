@@ -72,7 +72,9 @@ jobs:
           done
           cd work_apk
           zip -q -r ../unsigned.apk .
-          zip -q -0 -u ../unsigned.apk resources.arsc assets/bin/Data/data.unity3d assets/bin/Data/*.resource || true
+          zip -q -0 -u ../unsigned.apk AndroidManifest.xml resources.arsc
+          find lib -name "*.so" -exec zip -q -0 -u ../unsigned.apk {} +
+          find assets/bin/Data -maxdepth 1 -type f -exec zip -q -0 -u ../unsigned.apk {} + || true
           cd ..
           zipalign -p -f 4 unsigned.apk aligned.apk
           keytool -genkey -v -keystore mod.keystore -alias modkey -keyalg RSA -keysize 2048 -validity 10000 -storepass 123456 -keypass 123456 -dname "CN=GrannyMod,O=Mod,C=RU"
