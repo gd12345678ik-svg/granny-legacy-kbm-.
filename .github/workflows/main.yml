@@ -11,7 +11,7 @@ jobs:
       - name: Checkout repo
         uses: actions/checkout@v4
 
-      - name: Download APK and Inspect Metadata
+      - name: Inspect Unity Version and Scripts
         run: |
           pip install -q gdown UnityPy
           gdown 1Fieh976vrApGH2xCjPYqIOaNApz4p5oD -O granny-legacy.apk
@@ -19,10 +19,12 @@ jobs:
           python3 -c '
           import UnityPy
           env = UnityPy.load("apk_unpacked/assets/bin/Data/globalgamemanagers")
+          print("UNITY_VERSION:", env.assets[0].unity_version)
           for obj in env.objects:
               if obj.type.name == "BuildSettings":
-                  data = obj.read()
-                  print("UNITY_VERSION:", data.m_Version)
-                  print("SCENES:", list(data.scenes))
+                  print("SCENES:", list(obj.read().scenes))
+              elif obj.type.name == "MonoScript":
+                  s = obj.read()
+                  if any(k in s.m_ClassName for k in ["Player", "Crouch", "Pick", "Drop", "Pause", "Option", "Visual", "Menu", "Trophy", "Legacy", "Look", "Cam"]):
+                      print("SCRIPT:", s.m_ClassName)
           '
-          ls -la apk_unpacked/lib/
