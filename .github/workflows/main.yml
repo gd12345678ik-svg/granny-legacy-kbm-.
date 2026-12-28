@@ -26,12 +26,13 @@ jobs:
           #include <unistd.h>
           #include <cstring>
           #include <cstdio>
+          #include <cmath>
           #include <cstdint>
           #include <link.h>
           #include <elf.h>
           #include <sys/mman.h>
           #include <EGL/egl.h>
-          #include <GLES2/gl2.h>
+          #include <GLES3/gl3.h>
           #include <android/input.h>
           #include <android/keycodes.h>
 
@@ -42,27 +43,41 @@ jobs:
           static float g_sens = 2.5f;
           static float g_vol = 1.0f;
           static float g_fov = 105.0f;
-          static bool g_timer_on = true;
           static bool g_pause_open = false;
           static bool g_reshade_open = false;
           static bool g_hollow_bright = true;
           static bool g_magic_bloom = false;
-          static bool g_shotgun_glow = true;
           static bool g_keys[512] = {false};
           static bool g_mouse[8] = {false};
+          static float g_mouse_dx = 0.0f, g_mouse_dy = 0.0f;
+          static float g_rot_x = 0.0f, g_rot_y = 0.0f;
+          static bool g_crouching = false;
+
+          struct Vec3 { float x, y, z; };
+          struct Quat { float x, y, z, w; };
 
           typedef void* (*t_dom_get)();
           typedef void* (*t_thr_att)(void*);
           typedef void* (*t_res_ic)(const char*);
           typedef void* (*t_cam_main)();
           typedef void (*t_cam_fov)(void*, float);
+          typedef void* (*t_comp_trans)(void*);
+          typedef void (*t_trans_get_pos)(void*, Vec3*);
+          typedef void (*t_trans_set_pos)(void*, Vec3*);
+          typedef void (*t_trans_set_rot)(void*, Quat*);
           typedef void (*t_time_scale)(float);
           typedef void (*t_set_vol)(float);
+          typedef void (*t_load_scene)(int);
 
           static t_cam_main fn_cam = nullptr;
           static t_cam_fov fn_fov = nullptr;
+          static t_comp_trans fn_trans = nullptr;
+          static t_trans_get_pos fn_get_pos = nullptr;
+          static t_trans_set_pos fn_set_pos = nullptr;
+          static t_trans_set_rot fn_set_rot = nullptr;
           static t_time_scale fn_tscale = nullptr;
           static t_set_vol fn_vol = nullptr;
+          static t_load_scene fn_load_scene = nullptr;
 
           static void LoadOrig() {
               if (!h_orig) h_orig = dlopen("libmain_orig.so", RTLD_NOW | RTLD_GLOBAL);
@@ -84,20 +99,25 @@ jobs:
                   if (f) f(s);
               }
           }
+
+          static Quat EulerToQuat(float pitch, float yaw) {
+              float p = pitch * 0.01745329f * 0.5f, y = yaw * 0.01745329f * 0.5f;
+              float sp = sinf(p), cp = cosf(p), sy = sinf(y), cy = cosf(y);
+              return { sp * cy, cp * sy, -sp * sy, cp * cy };
+          }
           static GLuint g_prog = 0;
-          static GLint g_pos = -1, g_col = -1;
+          static GLint g_col = -1;
 
           static void InitGL() {
               if (g_prog) return;
-              const char* vs = "attribute vec2 p; void main(){ gl_Position = vec4(p,0.0,1.0); }";
-              const char* fs = "precision mediump float; uniform vec4 c; void main(){ gl_FragColor = c; }";
+              const char* vs = "#version 300 es\nlayout(location=0) in vec2 p; void main(){ gl_Position = vec4(p,0.0,1.0); }";
+              const char* fs = "#version 300 es\nprecision mediump float; uniform vec4 c; out vec4 o; void main(){ o = c; }";
               GLuint v = glCreateShader(GL_VERTEX_SHADER);
               glShaderSource(v, 1, &vs, nullptr); glCompileShader(v);
               GLuint f = glCreateShader(GL_FRAGMENT_SHADER);
               glShaderSource(f, 1, &fs, nullptr); glCompileShader(f);
               g_prog = glCreateProgram();
               glAttachShader(g_prog, v); glAttachShader(g_prog, f); glLinkProgram(g_prog);
-              g_pos = glGetAttribLocation(g_prog, "p");
               g_col = glGetUniformLocation(g_prog, "c");
           }
 
@@ -108,10 +128,10 @@ jobs:
               float v[] = { x1, y1, x2, y1, x1, y2, x2, y2 };
               glUseProgram(g_prog);
               glUniform4f(g_col, r, g, b, a);
-              glEnableVertexAttribArray(g_pos);
-              glVertexAttribPointer(g_pos, 2, GL_FLOAT, GL_FALSE, 0, v);
+              glEnableVertexAttribArray(0);
+              glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, v);
               glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-              glDisableVertexAttribArray(g_pos);
+              glDisableVertexAttribArray(0);
           }
 
           static void KeyBox(float x, float y, float w, float h, float sw, float sh, bool on) {
@@ -120,12 +140,25 @@ jobs:
           }
 
           static void RenderHUD(float sw, float sh) {
+              GLint prev_prog = 0, prev_abuf = 0, prev_ebuf = 0, prev_vao = 0;
+              GLboolean prev_blend = glIsEnabled(GL_BLEND);
+              GLboolean prev_depth = glIsEnabled(GL_DEPTH_TEST);
+              GLboolean prev_cull = glIsEnabled(GL_CULL_FACE);
+              glGetIntegerv(GL_CURRENT_PROGRAM, &prev_prog);
+              glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &prev_abuf);
+              glGetIntegerv(GL_ELEMENT_ARRAY_BUFFER_BINDING, &prev_ebuf);
+              glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &prev_vao);
+
+              glBindVertexArray(0);
+              glBindBuffer(GL_ARRAY_BUFFER, 0);
+              glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+              glDisable(GL_DEPTH_TEST);
+              glDisable(GL_CULL_FACE);
               glEnable(GL_BLEND);
               glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
               if (g_hollow_bright) Rect(0, 0, sw, sh, sw, sh, 0.85f, 0.90f, 1.0f, 0.07f);
               if (g_magic_bloom) Rect(0, 0, sw, sh, sw, sh, 1.0f, 0.94f, 0.82f, 0.08f);
-
               Rect(sw * 0.5f - 2.0f, sh * 0.5f - 2.0f, 4.0f, 4.0f, sw, sh, 1.0f, 1.0f, 1.0f, 0.9f);
 
               float s = 34.0f, gap = 4.0f, sx = sw - 330.0f, sy = sh - 210.0f;
@@ -164,6 +197,14 @@ jobs:
               if (g_reshade_open) {
                   Rect(25.0f, 70.0f, 340.0f, 290.0f, sw, sh, 0.03f, 0.03f, 0.03f, 0.94f);
               }
+
+              glBindVertexArray(prev_vao);
+              glBindBuffer(GL_ARRAY_BUFFER, prev_abuf);
+              glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, prev_ebuf);
+              glUseProgram(prev_prog);
+              if (!prev_blend) glDisable(GL_BLEND);
+              if (prev_depth) glEnable(GL_DEPTH_TEST);
+              if (prev_cull) glEnable(GL_CULL_FACE);
           }
           typedef EGLBoolean (*t_eglSwapBuffers)(EGLDisplay, EGLSurface);
           static t_eglSwapBuffers orig_eglSwapBuffers = nullptr;
@@ -184,23 +225,57 @@ jobs:
                           if (d) tatt(d);
                           fn_cam = (t_cam_main)ric("UnityEngine.Camera::get_main()");
                           fn_fov = (t_cam_fov)ric("UnityEngine.Camera::set_fieldOfView(System.Single)");
+                          fn_trans = (t_comp_trans)ric("UnityEngine.Component::get_transform()");
+                          fn_get_pos = (t_trans_get_pos)ric("UnityEngine.Transform::get_position_Injected(UnityEngine.Vector3&)");
+                          fn_set_pos = (t_trans_set_pos)ric("UnityEngine.Transform::set_position_Injected(UnityEngine.Vector3&)");
+                          fn_set_rot = (t_trans_set_rot)ric("UnityEngine.Transform::set_rotation_Injected(UnityEngine.Quaternion&)");
                           fn_tscale = (t_time_scale)ric("UnityEngine.Time::set_timeScale(System.Single)");
                           fn_vol = (t_set_vol)ric("UnityEngine.AudioListener::set_volume(System.Single)");
+                          fn_load_scene = (t_load_scene)ric("UnityEngine.SceneManagement.SceneManager::LoadScene(System.Int32)");
                           g_ready = true;
                       }
                   }
               }
 
-              if (g_ready) {
-                  if (fn_cam && fn_fov) { void* c = fn_cam(); if (c) fn_fov(c, g_fov); }
+              if (g_ready && fn_cam && fn_fov) {
+                  void* c = fn_cam();
+                  if (c) {
+                      fn_fov(c, g_fov);
+                      if (fn_trans && fn_get_pos && fn_set_pos && fn_set_rot && !g_pause_open && !g_reshade_open) {
+                          void* tr = fn_trans(c);
+                          if (tr) {
+                              g_rot_y += g_mouse_dx * g_sens * 0.15f;
+                              g_rot_x += g_mouse_dy * g_sens * 0.15f;
+                              if (g_rot_x > 85.0f) g_rot_x = 85.0f;
+                              if (g_rot_x < -85.0f) g_rot_x = -85.0f;
+                              g_mouse_dx = 0.0f; g_mouse_dy = 0.0f;
+
+                              Quat q = EulerToQuat(g_rot_x, g_rot_y);
+                              fn_set_rot(tr, &q);
+
+                              float fwd = (g_keys[AKEYCODE_W] ? 1.0f : 0.0f) - (g_keys[AKEYCODE_S] ? 1.0f : 0.0f);
+                              float str = (g_keys[AKEYCODE_D] ? 1.0f : 0.0f) - (g_keys[AKEYCODE_A] ? 1.0f : 0.0f);
+                              if (fwd != 0.0f || str != 0.0f) {
+                                  Vec3 pos;
+                                  fn_get_pos(tr, &pos);
+                                  float yaw_rad = g_rot_y * 0.01745329f;
+                                  float spd = g_crouching ? 0.035f : 0.07f;
+                                  pos.x += (sinf(yaw_rad) * fwd + cosf(yaw_rad) * str) * spd;
+                                  pos.z += (cosf(yaw_rad) * fwd - sinf(yaw_rad) * str) * spd;
+                                  fn_set_pos(tr, &pos);
+                              }
+                          }
+                      }
+                  }
                   if (fn_vol) fn_vol(g_vol);
               }
+
               if (w > 0 && h > 0) RenderHUD((float)w, (float)h);
               return orig_eglSwapBuffers(dpy, surf);
           }
-
           typedef int32_t (*t_AInputQueue_getEvent)(AInputQueue*, AInputEvent**);
           static t_AInputQueue_getEvent orig_getEvent = nullptr;
+          static float g_last_mx = -1.0f, g_last_my = -1.0f;
 
           static int32_t my_getEvent(AInputQueue* q, AInputEvent** ev) {
               int32_t r = orig_getEvent(q, ev);
@@ -216,6 +291,12 @@ jobs:
                                   if (fn_tscale) fn_tscale(g_pause_open ? 0.0f : 1.0f);
                               } else if (c == AKEYCODE_TAB && !g_pause_open) {
                                   g_reshade_open = !g_reshade_open;
+                              } else if (c == AKEYCODE_C && !g_pause_open) {
+                                  g_crouching = !g_crouching;
+                              } else if (c == AKEYCODE_B && !g_pause_open && g_crouching) {
+                                  g_crouching = false;
+                              } else if (c == AKEYCODE_V && !g_pause_open && fn_load_scene) {
+                                  fn_load_scene(1);
                               }
                           }
                           g_keys[c] = (a == AKEY_EVENT_ACTION_DOWN);
@@ -225,6 +306,12 @@ jobs:
                       g_mouse[0] = (b & AMOTION_EVENT_BUTTON_PRIMARY) != 0;
                       g_mouse[1] = (b & AMOTION_EVENT_BUTTON_SECONDARY) != 0;
                       g_mouse[2] = (b & AMOTION_EVENT_BUTTON_TERTIARY) != 0;
+                      float mx = AMotionEvent_getX(*ev, 0), my = AMotionEvent_getY(*ev, 0);
+                      if (g_last_mx >= 0.0f) {
+                          g_mouse_dx += (mx - g_last_mx);
+                          g_mouse_dy += (my - g_last_my);
+                      }
+                      g_last_mx = mx; g_last_my = my;
                   }
               }
               return r;
@@ -281,7 +368,7 @@ jobs:
           NDK_CLANG=$(find /usr/local/lib/android/sdk/ndk -name "aarch64-linux-android*-clang++" | sort -V | tail -n 1)
           mkdir -p patch_dir/lib/arm64-v8a
           cp orig_lib/lib/arm64-v8a/libmain.so patch_dir/lib/arm64-v8a/libmain_orig.so
-          "$NDK_CLANG" -shared -fPIC -O2 -static-libstdc++ mod.cpp -o patch_dir/lib/arm64-v8a/libmain.so -llog -ldl -landroid -lEGL -lGLESv2
+          "$NDK_CLANG" -shared -fPIC -O2 -static-libstdc++ mod.cpp -o patch_dir/lib/arm64-v8a/libmain.so -llog -ldl -landroid -lEGL -lGLESv3
 
           cp base.apk unsigned.apk
           zip -d unsigned.apk "META-INF/*" "lib/arm64-v8a/libmain.so" || true
@@ -300,3 +387,4 @@ jobs:
         with:
           name: GrannyLegacyKBM-Full-APK
           path: GrannyLegacyKBM-v1.3.3.apk
+
