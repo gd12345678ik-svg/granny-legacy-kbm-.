@@ -1,24 +1,143 @@
-name: Inspect Granny Legacy Exact Structure
+name: Build Native C++ Granny Legacy KBM APK
 
 on:
   push:
   workflow_dispatch:
 
 jobs:
-  inspect:
+  build-native-apk:
     runs-on: ubuntu-latest
     steps:
-      - name: Dump IL2CPP & Manifest
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Install Packaging Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq zip unzip zipalign apksigner apktool
+
+      - name: Write & Compile Native C++ Mod (libmodkbm.so)
+        run: |
+          cat << 'EOF' > mod.cpp
+          #include <jni.h>
+          #include <dlfcn.h>
+          #include <pthread.h>
+          #include <unistd.h>
+          #include <cstring>
+          #include <cstdio>
+
+          typedef void* (*t_il2cpp_domain_get)();
+          typedef void* (*t_il2cpp_thread_attach)(void* domain);
+          typedef void* (*t_il2cpp_resolve_icall)(const char* name);
+
+          typedef void* (*t_Camera_get_main)();
+          typedef void (*t_Camera_set_fieldOfView)(void* cam, float fov);
+          typedef bool (*t_Input_GetKeyDownInt)(int key);
+          typedef void (*t_Time_set_timeScale)(float scale);
+
+          static void* h_il2cpp = nullptr;
+          static t_il2cpp_domain_get fn_domain_get = nullptr;
+          static t_il2cpp_thread_attach fn_thread_attach = nullptr;
+          static t_il2cpp_resolve_icall fn_resolve_icall = nullptr;
+
+          static void* MainLoop(void*) {
+              while (!h_il2cpp) {
+                  h_il2cpp = dlopen("libil2cpp.so", RTLD_NOLOAD);
+                  if (!h_il2cpp) h_il2cpp = dlopen("libil2cpp.so", RTLD_LAZY);
+                  usleep(200000);
+              }
+              sleep(3);
+
+              fn_domain_get = (t_il2cpp_domain_get)dlsym(h_il2cpp, "il2cpp_domain_get");
+              fn_thread_attach = (t_il2cpp_thread_attach)dlsym(h_il2cpp, "il2cpp_thread_attach");
+              fn_resolve_icall = (t_il2cpp_resolve_icall)dlsym(h_il2cpp, "il2cpp_resolve_icall");
+
+              if (!fn_domain_get || !fn_thread_attach || !fn_resolve_icall) return nullptr;
+              void* domain = fn_domain_get();
+              if (domain) fn_thread_attach(domain);
+
+              auto cam_main = (t_Camera_get_main)fn_resolve_icall("UnityEngine.Camera::get_main()");
+              auto cam_set_fov = (t_Camera_set_fieldOfView)fn_resolve_icall("UnityEngine.Camera::set_fieldOfView(System.Single)");
+              auto key_down = (t_Input_GetKeyDownInt)fn_resolve_icall("UnityEngine.Input::GetKeyDownInt(UnityEngine.KeyCode)");
+              auto time_scale = (t_Time_set_timeScale)fn_resolve_icall("UnityEngine.Time::set_timeScale(System.Single)");
+
+              float targetFOV = 105.0f;
+              bool paused = false;
+
+              while (true) {
+                  if (cam_main && cam_set_fov) {
+                      void* c = cam_main();
+                      if (c) cam_set_fov(c, targetFOV);
+                  }
+                  if (key_down && time_scale) {
+                      if (key_down(27)) {
+                          paused = !paused;
+                          time_scale(paused ? 0.0f : 1.0f);
+                      }
+                  }
+                  usleep(16000);
+              }
+              return nullptr;
+          }
+
+          __attribute__((constructor))
+          void InitMod() {
+              pthread_t pt;
+              pthread_create(&pt, nullptr, MainLoop, nullptr);
+          }
+          EOF
+
+          NDK_CLANG=$(find /usr/local/lib/android/sdk/ndk -name "aarch64-linux-android*-clang++" | sort -V | tail -n 1)
+          echo "Using NDK compiler: $NDK_CLANG"
+          mkdir -p out_lib/arm64-v8a
+          "$NDK_CLANG" -shared -fPIC -O2 mod.cpp -o out_lib/arm64-v8a/libmodkbm.so -llog -ldl
+          ls -lh out_lib/arm64-v8a/libmodkbm.so
+
+      - name: Download Base APK, Hook Smali & Sign
         run: |
           pip install -q gdown
           gdown 1Fieh976vrApGH2xCjPYqIOaNApz4p5oD -O base.apk
-          unzip -q base.apk -d apk_ext
-          gh release download --pattern "*net6*" -R Perfare/Il2CppDumper
-          rm -f *win*.zip
-          unzip -q Il2CppDumper*.zip -d dumper
-          mkdir -p dump_out
-          dotnet dumper/Il2CppDumper.dll apk_ext/lib/arm64-v8a/libil2cpp.so apk_ext/assets/bin/Data/Managed/Metadata/global-metadata.dat dump_out
-          echo "=== KEY CLASSES ==="
-          grep -E "public class " dump_out/dump.cs | grep -iE "player|crouch|pick|drop|pause|option|visual|fov|look|cam|menu|gun|shotgun|game" | head -n 60
+          apktool d -r -f base.apk -o decoded_apk
+          python3 -c '
+          import glob
+          upa = glob.glob("decoded_apk/**/UnityPlayerActivity.smali", recursive=True)[0]
+          print("Patching:", upa)
+          with open(upa, "r") as f:
+              lines = f.read().splitlines()
+          out = []
+          in_oncreate = False
+          injected = False
+          for line in lines:
+              out.append(line)
+              if ".method protected onCreate(Landroid/os/Bundle;)V" in line:
+                  in_oncreate = True
+              elif in_oncreate and not injected and line.strip().startswith(".locals"):
+                  val = int(line.strip().split()[1])
+                  if val < 1:
+                      out[-1] = "    .locals 1"
+                  out.append("    const-string v0, \"modkbm\"")
+                  out.append("    invoke-static {v0}, Ljava/lang/System;->loadLibrary(Ljava/lang/String;)V")
+                  injected = True
+          with open(upa, "w") as f:
+              f.write("\n".join(out) + "\n")
+          print("Hook injected:", injected)
+          '
+          apktool b decoded_apk -o temp_rebuilt.apk
+          mkdir -p patch_dir/lib
+          unzip -q -o temp_rebuilt.apk "classes*.dex" -d patch_dir/
+          cp -r out_lib/arm64-v8a patch_dir/lib/
+
+          cp base.apk unsigned.apk
+          zip -q -d unsigned.apk "META-INF/*" "classes*.dex" || true
+          cd patch_dir
+          zip -q -0 -r ../unsigned.apk lib/
+          zip -q -r ../unsigned.apk classes*.dex
+          cd ..
+
+          zipalign -p -f 4 unsigned.apk aligned.apk
+          keytool -genkey -v -keystore mod.keystore -alias modkey -keyalg RSA -keysize 2048 -validity 10000 -storepass 123456 -keypass 123456 -dname "CN=GrannyMod,O=Mod,C=RU"
+          apksigner sign --ks mod.keystore --ks-pass pass:123456 --key-pass pass:123456 --out GrannyLegacyKBM-v1.3.3.apk aligned.apk
+          ls -lh GrannyLegacyKBM-v1.3.3.apk
+
+      - name: Upload Ready Native APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: GrannyLegacyKBM-Native-APK
+          path: GrannyLegacyKBM-v1.3.3.apk
