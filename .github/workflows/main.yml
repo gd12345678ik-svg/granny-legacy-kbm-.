@@ -342,7 +342,7 @@ jobs:
               if (prev_cull) glEnable(GL_CULL_FACE);
           }
 
-          static void HookGot() {
+          
                     static EGLBoolean my_eglSwapBuffers(EGLDisplay dpy, EGLSurface surf) {
               EGLint w = 0, h = 0;
               eglQuerySurface(dpy, surf, EGL_WIDTH, &w);
