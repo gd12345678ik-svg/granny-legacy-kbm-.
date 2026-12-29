@@ -192,7 +192,8 @@ jobs:
               }, &ctx);
               return ctx.ok;
           }
-          EOF- name: Append UI to main.cpp
+          EOF
+          - name: Append UI to main.cpp
           run: |
           cat << 'EOF' >> mod_src/main.cpp
           void DrawOverlay(int w, int h) {
