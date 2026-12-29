@@ -80,7 +80,6 @@ jobs:
 
           #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "GrannyPro", __VA_ARGS__)
 
-          // Lightweight ARM64 Inline Hook (No external Dobby needed)
           void InlineHook64(void* target, void* hook, void** orig) {
               if (!target || !hook) return;
               uintptr_t addr = reinterpret_cast<uintptr_t>(target);
@@ -89,16 +88,16 @@ jobs:
               void* tramp = mmap(nullptr, 64, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
               memcpy(tramp, target, 16);
               uint32_t* tcode = reinterpret_cast<uint32_t*>(reinterpret_cast<uintptr_t>(tramp) + 16);
-              tcode[0] = 0x58000050; // LDR X16, #8
-              tcode[1] = 0xD61F0200; // BR X16
+              tcode[0] = 0x58000050;
+              tcode[1] = 0xD61F0200;
               *reinterpret_cast<uintptr_t*>(&tcode[2]) = addr + 16;
               __builtin___clear_cache((char*)tramp, (char*)tramp + 32);
               if (orig) *orig = tramp;
 
               mprotect(reinterpret_cast<void*>(page), sysconf(_SC_PAGESIZE) * 2, PROT_READ | PROT_WRITE | PROT_EXEC);
               uint32_t* code = reinterpret_cast<uint32_t*>(target);
-              code[0] = 0x58000050; // LDR X16, #8
-              code[1] = 0xD61F0200; // BR X16
+              code[0] = 0x58000050;
+              code[1] = 0xD61F0200;
               *reinterpret_cast<uintptr_t*>(&code[2]) = reinterpret_cast<uintptr_t>(hook);
               __builtin___clear_cache((char*)target, (char*)target + 16);
           }
@@ -355,14 +354,14 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release
           cmake --build build-arm64 -j$(nproc)
 
-          apktool d base.apk -o decompiled_apk -f
+          apktool d -r base.apk -o decompiled_apk -f
           if [ -f "decompiled_apk/lib/arm64-v8a/libmain.so" ]; then
             mv decompiled_apk/lib/arm64-v8a/libmain.so decompiled_apk/lib/arm64-v8a/libmain_orig.so
           fi
           cp build-arm64/libmain.so decompiled_apk/lib/arm64-v8a/libmain.so
           sed -i 's/android:extractNativeLibs="false"/android:extractNativeLibs="true"/g' decompiled_apk/AndroidManifest.xml
 
-          apktool b decompiled_apk -o unsigned.apk
+          apktool b --use-aapt2 decompiled_apk -o unsigned.apk
           $ANDROID_HOME/build-tools/${{ env.BUILD_TOOLS_VERSION }}/zipalign -v -p 4 unsigned.apk aligned.apk
           keytool -genkey -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
           $ANDROID_HOME/build-tools/${{ env.BUILD_TOOLS_VERSION }}/apksigner sign \
