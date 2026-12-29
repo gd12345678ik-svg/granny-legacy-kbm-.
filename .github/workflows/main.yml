@@ -26,7 +26,7 @@ jobs:
           yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses || true
           $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "build-tools;${{ env.BUILD_TOOLS_VERSION }}" "ndk;${{ env.NDK_VERSION }}"
 
-      - name: Install Tools and Libraries
+      - name: Install Tools and ImGui
         run: |
           pip install gdown
           sudo apt-get update && sudo apt-get install -y apktool
@@ -38,339 +38,168 @@ jobs:
         run: |
           gdown ${{ env.GDRIVE_FILE_ID }} -O base.apk
           ls -lh base.apk
-      - name: Generate CMakeLists.txt
+      - name: Generate CMakeLists.txt & Core Hooks
         run: |
           cat << 'EOF' > mod_src/CMakeLists.txt
           cmake_minimum_required(VERSION 3.18.1)
           project("main")
           set(CMAKE_CXX_STANDARD 17)
-
-          include_directories(
-              deps/imgui
-              deps/imgui/backends
-          )
-
-          file(GLOB IMGUI_SOURCES
-              deps/imgui/*.cpp
-              deps/imgui/backends/imgui_impl_opengl3.cpp
-          )
-
+          include_directories(deps/imgui deps/imgui/backends)
+          file(GLOB IMGUI_SOURCES deps/imgui/*.cpp deps/imgui/backends/imgui_impl_opengl3.cpp)
           add_library(main SHARED main.cpp ${IMGUI_SOURCES})
           target_link_libraries(main log android EGL GLESv3 dl)
           EOF
 
-      - name: Generate main.cpp
-        run: |
           cat << 'EOF' > mod_src/main.cpp
           #include <jni.h>
           #include <dlfcn.h>
           #include <sys/mman.h>
           #include <EGL/egl.h>
           #include <GLES3/gl3.h>
-          #include <android/input.h>
-          #include <android/keycodes.h>
           #include <android/log.h>
           #include <pthread.h>
           #include <unistd.h>
           #include <cstring>
           #include <cstdint>
+          #include <cstdio>
 
           #include "imgui.h"
           #include "imgui_impl_opengl3.h"
 
-          #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "GrannyPro", __VA_ARGS__)
+          struct MethodInfo { void* methodPointer; };
+          struct Vector3 { float x, y, z; };
+          struct Scene { int m_Handle; };
+
+          typedef void* (*il2cpp_domain_get_t)();
+          typedef void** (*il2cpp_domain_get_assemblies_t)(void*, size_t*);
+          typedef void* (*il2cpp_assembly_get_image_t)(void*);
+          typedef void* (*il2cpp_class_from_name_t)(void*, const char*, const char*);
+          typedef MethodInfo* (*il2cpp_class_get_method_from_name_t)(void*, const char*, int);
+          typedef void* (*il2cpp_resolve_icall_t)(const char*);
+
+          typedef bool (*KeyFn_t)(int);
+          typedef bool (*MouseFn_t)(int);
+          typedef void (*MousePosFn_t)(Vector3*);
+          typedef int (*ScreenDimFn_t)();
+          typedef void (*set_timeScale_t)(float);
+          typedef void (*LoadScene_t)(int);
+          typedef void* (*get_main_camera_t)();
+          typedef void (*set_fov_t)(void*, float);
+          typedef void (*GetActiveScene_t)(Scene*);
+          typedef int (*GetBuildIndex_t)(int);
+
+          static KeyFn_t Unity_GetKey = nullptr;
+          static KeyFn_t Unity_GetKeyDown = nullptr;
+          static MouseFn_t Unity_GetMouseButton = nullptr;
+          static MousePosFn_t Unity_GetMousePos = nullptr;
+          static ScreenDimFn_t Unity_GetScreenHeight = nullptr;
+          static set_timeScale_t Unity_SetTimeScale = nullptr;
+          static LoadScene_t Unity_LoadScene = nullptr;
+          static get_main_camera_t Unity_GetMainCamera = nullptr;
+          static set_fov_t Unity_SetFOV = nullptr;
+          static GetActiveScene_t Unity_GetActiveScene = nullptr;
+          static GetBuildIndex_t Unity_GetBuildIndex = nullptr;
+
+          static bool g_InitGL = false;
+          static bool g_ShowReShade = false;
+          static bool g_SlowMo = false;
+          static float g_Fov = 105.0f;
+
+          // Live Key States for White Highlight HUD
+          static bool kTilde=0,k1=0,k2=0,k3=0,k4=0,k5=0,k7=0;
+          static bool kTab=0,kQ=0,kW=0,kE=0,kR=0,kT=0;
+          static bool kCaps=0,kA=0,kS=0,kD=0,kF=0,kG=0;
+          static bool kShift=0,kZ=0,kX=0,kC=0,kV=0,kB=0;
+          static bool kCtrl=0,kAlt=0,kSpace=0;
+          static bool mL=0, mR=0;
+          static float mX=0, mY=0;
+
+          struct FxItem { const char* name; bool on; float val; };
+          static FxItem g_Fx[10] = {
+              {"Hollow Bright", false, 0.65f}, {"Magic Bloom", true, 0.80f},
+              {"Bubbles", false, 0.50f},       {"Shotgun Glow", true, 0.90f},
+              {"Snow/Dust", false, 0.45f},     {"Lens Flare", true, 0.75f},
+              {"Light Streaks", false, 0.60f}, {"Sun Glare", false, 0.70f},
+              {"Prism Halo", false, 0.55f},    {"Fireflies", false, 0.85f}
+          };
 
           void InlineHook64(void* target, void* hook, void** orig) {
               if (!target || !hook) return;
-              uintptr_t addr = reinterpret_cast<uintptr_t>(target);
+              uintptr_t addr = (uintptr_t)target;
               uintptr_t page = addr & ~(sysconf(_SC_PAGESIZE) - 1);
-              
               void* tramp = mmap(nullptr, 64, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
               memcpy(tramp, target, 16);
-              uint32_t* tcode = reinterpret_cast<uint32_t*>(reinterpret_cast<uintptr_t>(tramp) + 16);
-              tcode[0] = 0x58000050;
-              tcode[1] = 0xD61F0200;
-              *reinterpret_cast<uintptr_t*>(&tcode[2]) = addr + 16;
+              uint32_t* tc = (uint32_t*)((uintptr_t)tramp + 16);
+              tc[0] = 0x58000050; tc[1] = 0xD61F0200;
+              *(uintptr_t*)&tc[2] = addr + 16;
               __builtin___clear_cache((char*)tramp, (char*)tramp + 32);
               if (orig) *orig = tramp;
 
-              mprotect(reinterpret_cast<void*>(page), sysconf(_SC_PAGESIZE) * 2, PROT_READ | PROT_WRITE | PROT_EXEC);
-              uint32_t* code = reinterpret_cast<uint32_t*>(target);
-              code[0] = 0x58000050;
-              code[1] = 0xD61F0200;
-              *reinterpret_cast<uintptr_t*>(&code[2]) = reinterpret_cast<uintptr_t>(hook);
+              mprotect((void*)page, sysconf(_SC_PAGESIZE) * 2, PROT_READ | PROT_WRITE | PROT_EXEC);
+              uint32_t* c = (uint32_t*)target;
+              c[0] = 0x58000050; c[1] = 0xD61F0200;
+              *(uintptr_t*)&c[2] = (uintptr_t)hook;
               __builtin___clear_cache((char*)target, (char*)target + 16);
           }
 
-          static bool g_Initialized = false;
-          static bool g_ShowReShade = false;
-          static bool g_ShowSummary = false;
-          static bool g_SlowMo = false;
-          static float g_CurrentFov = 105.0f;
+          void (*orig_GameUpdate)(void*) = nullptr;
+          void hook_GameUpdate(void* inst) {
+              if (orig_GameUpdate) orig_GameUpdate(inst);
 
-          struct ReShadeEffect {
-              const char* name;
-              bool enabled;
-              float intensity;
-          };
-
-          static ReShadeEffect g_Effects[10] = {
-              {"Hollow Bright", false, 0.65f},
-              {"Magic Bloom",   true,  0.80f},
-              {"Bubbles",       false, 0.50f},
-              {"Shotgun Glow",  true,  0.90f},
-              {"Snow/Dust",     false, 0.45f},
-              {"Lens Flare",    true,  0.75f},
-              {"Light Streaks", false, 0.60f},
-              {"Sun Glare",     false, 0.70f},
-              {"Prism Halo",    false, 0.55f},
-              {"Fireflies",     false, 0.85f}
-          };
-
-          static bool g_KeyW = false, g_KeyA = false, g_KeyS = false, g_KeyD = false;
-          static bool g_KeyTab = false, g_KeyV = false, g_Key7 = false, g_Key0 = false;
-          static bool g_MouseL = false, g_MouseR = false;
-
-          typedef void* (*il2cpp_resolve_icall_t)(const char*);
-          typedef void (*set_timeScale_t)(float);
-          typedef int (*get_buildIndex_t)();
-          typedef void (*load_scene_t)(int);
-
-          static il2cpp_resolve_icall_t il2cpp_resolve_icall = nullptr;
-          static set_timeScale_t Unity_SetTimeScale = nullptr;
-          static get_buildIndex_t Unity_GetBuildIndex = nullptr;
-          static load_scene_t Unity_LoadScene = nullptr;
-
-          void TriggerRestartMatch() {
-              if (Unity_GetBuildIndex && Unity_LoadScene) {
-                  int buildIndex = Unity_GetBuildIndex();
-                  if (buildIndex > 0) Unity_LoadScene(buildIndex);
+              if (Unity_GetMainCamera && Unity_SetFOV) {
+                  void* cam = Unity_GetMainCamera();
+                  if (cam) Unity_SetFOV(cam, g_Fov);
               }
-          }
 
-          void ToggleSlowMo() {
-              g_SlowMo = !g_SlowMo;
-              if (Unity_SetTimeScale) Unity_SetTimeScale(g_SlowMo ? 0.2f : 1.0f);
-          }
-
-          void (*orig_Camera_FovSave_Update)(void* instance) = nullptr;
-          void hook_Camera_FovSave_Update(void* instance) {
-              if (orig_Camera_FovSave_Update) orig_Camera_FovSave_Update(instance);
-              if (instance != nullptr) {
-                  float* fovFields = reinterpret_cast<float*>(instance);
-                  for (int i = 2; i < 12; i++) {
-                      if (fovFields[i] >= 60.0f && fovFields[i] <= 90.0f) {
-                          fovFields[i] = g_CurrentFov;
+              if (Unity_GetKeyDown) {
+                  if (Unity_GetKeyDown(9)) g_ShowReShade = !g_ShowReShade; // TAB
+                  if (Unity_GetKeyDown(55)) { // 7
+                      g_SlowMo = !g_SlowMo;
+                      if (Unity_SetTimeScale) Unity_SetTimeScale(g_SlowMo ? 0.2f : 1.0f);
+                  }
+                  if (Unity_GetKeyDown(118) && Unity_GetActiveScene && Unity_GetBuildIndex && Unity_LoadScene) { // V
+                      Scene sc{0}; Unity_GetActiveScene(&sc);
+                      int idx = Unity_GetBuildIndex(sc.m_Handle);
+                      if (idx > 0) {
+                          g_SlowMo = false;
+                          if (Unity_SetTimeScale) Unity_SetTimeScale(1.0f);
+                          Unity_LoadScene(idx);
                       }
                   }
               }
-          }
 
-          int32_t (*orig_AInputQueue_getEvent)(AInputQueue* queue, AInputEvent** outEvent) = nullptr;
-          int32_t hook_AInputQueue_getEvent(AInputQueue* queue, AInputEvent** outEvent) {
-              int32_t res = orig_AInputQueue_getEvent(queue, outEvent);
-              if (res >= 0 && outEvent && *outEvent) {
-                  AInputEvent* event = *outEvent;
-                  int32_t type = AInputEvent_getType(event);
-                  ImGuiIO& io = ImGui::GetIO();
-
-                  if (type == AINPUT_EVENT_TYPE_KEY) {
-                      int32_t key = AKeyEvent_getKeyCode(event);
-                      int32_t action = AKeyEvent_getAction(event);
-                      bool down = (action == AKEY_EVENT_ACTION_DOWN);
-                      int32_t rep = AKeyEvent_getRepeatCount(event);
-
-                      if (key == AKEYCODE_W) g_KeyW = down;
-                      if (key == AKEYCODE_A) g_KeyA = down;
-                      if (key == AKEYCODE_S) g_KeyS = down;
-                      if (key == AKEYCODE_D) g_KeyD = down;
-                      if (key == AKEYCODE_TAB) { g_KeyTab = down; if (down && rep == 0) g_ShowReShade = !g_ShowReShade; }
-                      if (key == AKEYCODE_V)   { g_KeyV = down;   if (down && rep == 0) TriggerRestartMatch(); }
-                      if (key == AKEYCODE_7)   { g_Key7 = down;   if (down && rep == 0) ToggleSlowMo(); }
-                      if (key == AKEYCODE_0)   { g_Key0 = down;   if (down && rep == 0) g_ShowSummary = !g_ShowSummary; }
-                  } else if (type == AINPUT_EVENT_TYPE_MOTION) {
-                      float x = AMotionEvent_getX(event, 0);
-                      float y = AMotionEvent_getY(event, 0);
-                      int32_t action = AMotionEvent_getAction(event) & AMOTION_EVENT_ACTION_MASK;
-                      int32_t btn = AMotionEvent_getButtonState(event);
-
-                      io.AddMousePosEvent(x, y);
-                      g_MouseL = (btn & AMOTION_EVENT_BUTTON_PRIMARY) || (action == AMOTION_EVENT_ACTION_DOWN);
-                      g_MouseR = (btn & AMOTION_EVENT_BUTTON_SECONDARY);
-
-                      if (action == AMOTION_EVENT_ACTION_DOWN || action == AMOTION_EVENT_ACTION_BUTTON_PRESS) {
-                          io.AddMouseButtonEvent(0, true);
-                      } else if (action == AMOTION_EVENT_ACTION_UP || action == AMOTION_EVENT_ACTION_BUTTON_RELEASE) {
-                          io.AddMouseButtonEvent(0, false);
-                          g_MouseL = false;
-                      }
-                  }
+              if (Unity_GetKey) {
+                  kTilde=Unity_GetKey(96); k1=Unity_GetKey(49); k2=Unity_GetKey(50); k3=Unity_GetKey(51); k4=Unity_GetKey(52); k5=Unity_GetKey(53); k7=Unity_GetKey(55);
+                  kTab=Unity_GetKey(9);    kQ=Unity_GetKey(113);kW=Unity_GetKey(119);kE=Unity_GetKey(101);kR=Unity_GetKey(114);kT=Unity_GetKey(116);
+                  kCaps=Unity_GetKey(301); kA=Unity_GetKey(97); kS=Unity_GetKey(115);kD=Unity_GetKey(100);kF=Unity_GetKey(102);kG=Unity_GetKey(103);
+                  kShift=Unity_GetKey(304);kZ=Unity_GetKey(122);kX=Unity_GetKey(120);kC=Unity_GetKey(99); kV=Unity_GetKey(118);kB=Unity_GetKey(98);
+                  kCtrl=Unity_GetKey(306); kAlt=Unity_GetKey(308); kSpace=Unity_GetKey(32);
               }
-              return res;
+
+              if (Unity_GetMouseButton) {
+                  mL = Unity_GetMouseButton(0);
+                  mR = Unity_GetMouseButton(1);
+              }
+              if (Unity_GetMousePos && Unity_GetScreenHeight) {
+                  Vector3 p{0,0,0}; Unity_GetMousePos(&p);
+                  mX = p.x;
+                  mY = (float)Unity_GetScreenHeight() - p.y;
+              }
           }
           EOF
-      - name: Append UI & Build APK
+      - name: Compile libmain.so and Repack APK
         run: |
-          cat << 'EOF' >> mod_src/main.cpp
-          void RenderOverlayUI(int width, int height) {
-              ImGuiIO& io = ImGui::GetIO();
-              io.DisplaySize = ImVec2((float)width, (float)height);
-
-              ImGui_ImplOpenGL3_NewFrame();
-              ImGui::NewFrame();
-
-              ImGui::SetNextWindowPos(ImVec2(width - 250.0f, height - 150.0f), ImGuiCond_Always);
-              ImGui::SetNextWindowSize(ImVec2(235.0f, 135.0f), ImGuiCond_Always);
-              ImGui::Begin("##InputHUD", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoBackground);
-
-              auto DrawKey = [](const char* label, bool active, ImVec2 size = ImVec2(36, 32)) {
-                  ImGui::PushStyleColor(ImGuiCol_Button, active ? ImVec4(0.18f, 0.75f, 0.45f, 0.90f) : ImVec4(0.12f, 0.12f, 0.15f, 0.75f));
-                  ImGui::Button(label, size);
-                  ImGui::PopStyleColor();
-              };
-
-              ImGui::SetCursorPosX(48); DrawKey("W", g_KeyW); ImGui::SameLine(145); DrawKey("LMB", g_MouseL, ImVec2(40, 32)); ImGui::SameLine(); DrawKey("RMB", g_MouseR, ImVec2(40, 32));
-              ImGui::SetCursorPosX(8);  DrawKey("A", g_KeyA); ImGui::SameLine(); DrawKey("S", g_KeyS); ImGui::SameLine(); DrawKey("D", g_KeyD);
-              ImGui::SetCursorPosX(8);  DrawKey("TAB", g_KeyTab, ImVec2(44, 28)); ImGui::SameLine(); DrawKey("V", g_KeyV, ImVec2(28, 28)); ImGui::SameLine(); DrawKey("7", g_Key7, ImVec2(28, 28)); ImGui::SameLine(); DrawKey("0", g_Key0, ImVec2(28, 28));
-              ImGui::End();
-
-              if (g_ShowReShade) {
-                  ImGui::SetNextWindowPos(ImVec2(width * 0.5f - 210.0f, height * 0.5f - 220.0f), ImGuiCond_FirstUseEver);
-                  ImGui::SetNextWindowSize(ImVec2(420.0f, 440.0f), ImGuiCond_FirstUseEver);
-                  if (ImGui::Begin("ReShade Pro & Visuals [TAB]", &g_ShowReShade)) {
-                      if (ImGui::BeginTabBar("MainTabs")) {
-                          if (ImGui::BeginTabItem("ReShade (10 FX)")) {
-                              for (int i = 0; i < 10; i++) {
-                                  ImGui::PushID(i);
-                                  ImGui::Checkbox(g_Effects[i].name, &g_Effects[i].enabled);
-                                  if (g_Effects[i].enabled) {
-                                      ImGui::SameLine(160);
-                                      ImGui::SetNextItemWidth(180);
-                                      ImGui::SliderFloat("##val", &g_Effects[i].intensity, 0.0f, 1.0f, "%.2f");
-                                  }
-                                  ImGui::PopID();
-                              }
-                              ImGui::EndTabItem();
-                          }
-                          if (ImGui::BeginTabItem("Visuals & Controls")) {
-                              ImGui::Text("Field of View (Max 105)");
-                              ImGui::SliderFloat("FOV", &g_CurrentFov, 60.0f, 105.0f, "%.0f");
-                              ImGui::Separator();
-                              ImGui::BulletText("[TAB] ReShade Menu");
-                              ImGui::BulletText("[7] Slow-Mo 0.2x: %s", g_SlowMo ? "ON" : "OFF");
-                              ImGui::BulletText("[0] Run Summary");
-                              ImGui::BulletText("[V] Instant Restart");
-                              ImGui::EndTabItem();
-                          }
-                          ImGui::EndTabBar();
-                      }
-                  }
-                  ImGui::End();
-              }
-
-              if (g_ShowSummary) {
-                  ImGui::SetNextWindowPos(ImVec2(20.0f, 20.0f), ImGuiCond_Always);
-                  ImGui::SetNextWindowSize(ImVec2(260.0f, 130.0f), ImGuiCond_Always);
-                  ImGui::Begin("Run Summary", &g_ShowSummary, ImGuiWindowFlags_NoResize);
-                  ImGui::Text("Build Index: %d", Unity_GetBuildIndex ? Unity_GetBuildIndex() : -1);
-                  ImGui::Text("Time Scale: %.1fx", g_SlowMo ? 0.2f : 1.0f);
-                  ImGui::Text("Active FOV: %.0f", g_CurrentFov);
-                  ImGui::End();
-              }
-
-              ImGui::Render();
-              ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
-          }
-
-          EGLBoolean (*orig_eglSwapBuffers)(EGLDisplay dpy, EGLSurface surface) = nullptr;
-          EGLBoolean hook_eglSwapBuffers(EGLDisplay dpy, EGLSurface surface) {
-              EGLint width = 0, height = 0;
-              eglQuerySurface(dpy, surface, EGL_WIDTH, &width);
-              eglQuerySurface(dpy, surface, EGL_HEIGHT, &height);
-
-              if (!g_Initialized && width > 0 && height > 0) {
-                  ImGui::CreateContext();
-                  ImGui::StyleColorsDark();
-                  ImGui_ImplOpenGL3_Init("#version 300 es");
-                  g_Initialized = true;
-              }
-              if (g_Initialized) RenderOverlayUI(width, height);
-              return orig_eglSwapBuffers(dpy, surface);
-          }
-
-          void* InitThread(void*) {
-              sleep(3);
-              void* eglHandle = dlopen("libEGL.so", RTLD_NOW);
-              if (eglHandle) {
-                  void* swapAddr = dlsym(eglHandle, "eglSwapBuffers");
-                  if (swapAddr) InlineHook64(swapAddr, (void*)hook_eglSwapBuffers, (void**)&orig_eglSwapBuffers);
-              }
-
-              void* androidHandle = dlopen("libandroid.so", RTLD_NOW);
-              if (androidHandle) {
-                  void* inputAddr = dlsym(androidHandle, "AInputQueue_getEvent");
-                  if (inputAddr) InlineHook64(inputAddr, (void*)hook_AInputQueue_getEvent, (void**)&orig_AInputQueue_getEvent);
-              }
-
-              void* il2cppHandle = nullptr;
-              while (!il2cppHandle) {
-                  il2cppHandle = dlopen("libil2cpp.so", RTLD_NOW);
-                  usleep(200000);
-              }
-
-              il2cpp_resolve_icall = (il2cpp_resolve_icall_t)dlsym(il2cppHandle, "il2cpp_resolve_icall");
-              if (il2cpp_resolve_icall) {
-                  Unity_SetTimeScale = (set_timeScale_t)il2cpp_resolve_icall("UnityEngine.Time::set_timeScale(System.Single)");
-                  Unity_GetBuildIndex = (get_buildIndex_t)il2cpp_resolve_icall("UnityEngine.SceneManagement.SceneManager::GetActiveScene_Injected");
-                  Unity_LoadScene = (load_scene_t)il2cpp_resolve_icall("UnityEngine.SceneManagement.SceneManager::LoadScene(System.Int32)");
-              }
-
-              void* fovUpdateSym = dlsym(il2cppHandle, "Camera_FovSave_Update");
-              if (fovUpdateSym) {
-                  InlineHook64(fovUpdateSym, (void*)hook_Camera_FovSave_Update, (void**)&orig_Camera_FovSave_Update);
-              }
-              return nullptr;
-          }
-
-          extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* reserved) {
-              pthread_t pt;
-              pthread_create(&pt, nullptr, InitThread, nullptr);
-
-              void* origLib = dlopen("libmain_orig.so", RTLD_NOW);
-              if (origLib) {
-                  typedef jint (*JNI_OnLoad_t)(JavaVM*, void*);
-                  auto origOnLoad = (JNI_OnLoad_t)dlsym(origLib, "JNI_OnLoad");
-                  if (origOnLoad) return origOnLoad(vm, reserved);
-              }
-              return JNI_VERSION_1_6;
-          }
-          EOF
-
           export ANDROID_NDK_HOME=$ANDROID_HOME/ndk/${{ env.NDK_VERSION }}
-          cmake -S mod_src -B build-arm64 \
-            -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake \
-            -DANDROID_ABI=arm64-v8a \
-            -DANDROID_PLATFORM=android-24 \
-            -DCMAKE_BUILD_TYPE=Release
+          cmake -S mod_src -B build-arm64 -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-24 -DCMAKE_BUILD_TYPE=Release
           cmake --build build-arm64 -j$(nproc)
-
           apktool d -r base.apk -o decompiled_apk -f
-          if [ -f "decompiled_apk/lib/arm64-v8a/libmain.so" ]; then
-            mv decompiled_apk/lib/arm64-v8a/libmain.so decompiled_apk/lib/arm64-v8a/libmain_orig.so
-          fi
+          mv decompiled_apk/lib/arm64-v8a/libmain.so decompiled_apk/lib/arm64-v8a/libmain_orig.so || true
           cp build-arm64/libmain.so decompiled_apk/lib/arm64-v8a/libmain.so
           sed -i 's/android:extractNativeLibs="false"/android:extractNativeLibs="true"/g' decompiled_apk/AndroidManifest.xml
-
           apktool b --use-aapt2 decompiled_apk -o unsigned.apk
           $ANDROID_HOME/build-tools/${{ env.BUILD_TOOLS_VERSION }}/zipalign -v -p 4 unsigned.apk aligned.apk
           keytool -genkey -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
-          $ANDROID_HOME/build-tools/${{ env.BUILD_TOOLS_VERSION }}/apksigner sign \
-            --ks debug.keystore \
-            --ks-pass pass:android \
-            --key-pass pass:android \
-            --out Granny_Legacy_Pro_Signed.apk \
-            aligned.apk
-
+          $ANDROID_HOME/build-tools/${{ env.BUILD_TOOLS_VERSION }}/apksigner sign --ks debug.keystore --ks-pass pass:android --key-pass pass:android --out Granny_Legacy_Pro_Signed.apk aligned.apk
       - name: Upload Final APK Artifact
         uses: actions/upload-artifact@v4
         with:
