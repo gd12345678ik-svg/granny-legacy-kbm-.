@@ -343,6 +343,52 @@ jobs:
           }
           typedef EGLBoolean (*t_eglSwapBuffers)(EGLDisplay, EGLSurface);
           static t_eglSwapBuffers orig_eglSwapBuffers = nullptr;
+          static void ProcessSceneUI(bool in_game, bool press_crouch, bool press_drop, bool press_use) {
+              if (!h_il2cpp) return;
+              auto ric = (t_res_ic)dlsym(h_il2cpp, "il2cpp_resolve_icall");
+              auto str_new = (t_str_new)dlsym(h_il2cpp, "il2cpp_string_new");
+              if (!ric || !str_new) return;
+              auto fn_type = (t_type_get)ric("System.Type::GetType(System.String)");
+              auto fn_find_all = (t_find_objs)ric("UnityEngine.Object::FindObjectsOfType(System.Type,System.Boolean)");
+              if (!fn_type || !fn_find_all) return;
+
+              void* t_slider = fn_type(str_new("UnityEngine.UI.Slider, UnityEngine.UI"));
+              auto fn_get_max = (t_sl_get_max)ric("UnityEngine.UI.Slider::get_maxValue()");
+              auto fn_set_max = (t_sl_set_max)ric("UnityEngine.UI.Slider::set_maxValue(System.Single)");
+              if (t_slider && fn_get_max && fn_set_max) {
+                  Il2CppArray* sliders = fn_find_all(t_slider, false);
+                  if (sliders) {
+                      for (uintptr_t i = 0; i < sliders->max_length; i++) {
+                          void* sl = sliders->vector[i];
+                          if (sl && fabsf(fn_get_max(sl) - 95.0f) < 0.5f) fn_set_max(sl, 105.0f);
+                      }
+                  }
+              }
+
+              if (!in_game) return;
+              void* t_btn = fn_type(str_new("UnityEngine.UI.Button, UnityEngine.UI"));
+              auto fn_get_gfx = (void*(*)(void*))ric("UnityEngine.UI.Selectable::get_targetGraphic()");
+              auto fn_set_col = (t_gfx_set_col)ric("UnityEngine.UI.Graphic::set_color(UnityEngine.Color&)");
+              auto fn_press = (t_btn_press)ric("UnityEngine.UI.Button::Press()");
+              if (t_btn && fn_get_gfx && fn_set_col) {
+                  Il2CppArray* btns = fn_find_all(t_btn, false);
+                  if (btns) {
+                      Color clear_col = { 1.0f, 1.0f, 1.0f, 0.0f };
+                      for (uintptr_t i = 0; i < btns->max_length; i++) {
+                          void* b = btns->vector[i];
+                          if (!b) continue;
+                          void* gfx = fn_get_gfx(b);
+                          if (gfx) fn_set_col(gfx, &clear_col);
+                          if (fn_press) {
+                              if (press_use && i == 0) fn_press(b);
+                              if (press_drop && i == 1) fn_press(b);
+                              if (press_crouch && i == 2) fn_press(b);
+                          }
+                      }
+                  }
+              }
+          }
+
 
           
                     static EGLBoolean my_eglSwapBuffers(EGLDisplay dpy, EGLSurface surf) {
