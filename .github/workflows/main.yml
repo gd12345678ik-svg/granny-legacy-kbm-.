@@ -38,7 +38,7 @@ jobs:
         run: |
           gdown ${{ env.GDRIVE_FILE_ID }} -O base.apk
           ls -lh base.apk
-      - name: Generate CMakeLists.txt & Core Hooks
+      - name: Generate CMakeLists.txt & Safe IL2CPP Core
         run: |
           cat << 'EOF' > mod_src/CMakeLists.txt
           cmake_minimum_required(VERSION 3.18.1)
@@ -53,6 +53,8 @@ jobs:
           cat << 'EOF' > mod_src/main.cpp
           #include <jni.h>
           #include <dlfcn.h>
+          #include <elf.h>
+          #include <link.h>
           #include <sys/mman.h>
           #include <EGL/egl.h>
           #include <GLES3/gl3.h>
@@ -66,15 +68,11 @@ jobs:
           #include "imgui.h"
           #include "imgui_impl_opengl3.h"
 
-          struct MethodInfo { void* methodPointer; };
           struct Vector3 { float x, y, z; };
           struct Scene { int m_Handle; };
 
           typedef void* (*il2cpp_domain_get_t)();
-          typedef void** (*il2cpp_domain_get_assemblies_t)(void*, size_t*);
-          typedef void* (*il2cpp_assembly_get_image_t)(void*);
-          typedef void* (*il2cpp_class_from_name_t)(void*, const char*, const char*);
-          typedef MethodInfo* (*il2cpp_class_get_method_from_name_t)(void*, const char*, int);
+          typedef void* (*il2cpp_thread_attach_t)(void*);
           typedef void* (*il2cpp_resolve_icall_t)(const char*);
 
           typedef bool (*KeyFn_t)(int);
@@ -105,7 +103,6 @@ jobs:
           static bool g_SlowMo = false;
           static float g_Fov = 105.0f;
 
-          // Live Key States for White Highlight HUD
           static bool kTilde=0,k1=0,k2=0,k3=0,k4=0,k5=0,k7=0;
           static bool kTab=0,kQ=0,kW=0,kE=0,kR=0,kT=0;
           static bool kCaps=0,kA=0,kS=0,kD=0,kF=0,kG=0;
@@ -123,68 +120,227 @@ jobs:
               {"Prism Halo", false, 0.55f},    {"Fireflies", false, 0.85f}
           };
 
-          void InlineHook64(void* target, void* hook, void** orig) {
-              if (!target || !hook) return;
-              uintptr_t addr = (uintptr_t)target;
-              uintptr_t page = addr & ~(sysconf(_SC_PAGESIZE) - 1);
-              void* tramp = mmap(nullptr, 64, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-              memcpy(tramp, target, 16);
-              uint32_t* tc = (uint32_t*)((uintptr_t)tramp + 16);
-              tc[0] = 0x58000050; tc[1] = 0xD61F0200;
-              *(uintptr_t*)&tc[2] = addr + 16;
-              __builtin___clear_cache((char*)tramp, (char*)tramp + 32);
-              if (orig) *orig = tramp;
-
-              mprotect((void*)page, sysconf(_SC_PAGESIZE) * 2, PROT_READ | PROT_WRITE | PROT_EXEC);
-              uint32_t* c = (uint32_t*)target;
-              c[0] = 0x58000050; c[1] = 0xD61F0200;
-              *(uintptr_t*)&c[2] = (uintptr_t)hook;
-              __builtin___clear_cache((char*)target, (char*)target + 16);
+          // Safe GOT/PLT Hook (Never modifies instructions or breaks ADRP)
+          bool HookPLT(const char* libName, const char* symName, void* newFunc, void** oldFunc) {
+              struct Ctx { const char* lib; const char* sym; void* nf; void** of; bool ok; } ctx{libName, symName, newFunc, oldFunc, false};
+              dl_iterate_phdr([](struct dl_phdr_info* info, size_t, void* data) -> int {
+                  auto* c = (Ctx*)data;
+                  if (!info->dlpi_name || !strstr(info->dlpi_name, c->lib)) return 0;
+                  Elf64_Dyn* dyn = nullptr;
+                  for (int i = 0; i < info->dlpi_phnum; i++) {
+                      if (info->dlpi_phdr[i].p_type == PT_DYNAMIC) {
+                          dyn = (Elf64_Dyn*)(info->dlpi_addr + info->dlpi_phdr[i].p_vaddr);
+                          break;
+                      }
+                  }
+                  if (!dyn) return 0;
+                  Elf64_Sym* symtab = nullptr;
+                  const char* strtab = nullptr;
+                  Elf64_Rela* jmprel = nullptr;
+                  size_t pltrelsz = 0;
+                  for (; dyn->d_tag != DT_NULL; dyn++) {
+                      if (dyn->d_tag == DT_SYMTAB) symtab = (Elf64_Sym*)(info->dlpi_addr + dyn->d_un.d_ptr);
+                      else if (dyn->d_tag == DT_STRTAB) strtab = (const char*)(info->dlpi_addr + dyn->d_un.d_ptr);
+                      else if (dyn->d_tag == DT_JMPREL) jmprel = (Elf64_Rela*)(info->dlpi_addr + dyn->d_un.d_ptr);
+                      else if (dyn->d_tag == DT_PLTRELSZ) pltrelsz = dyn->d_un.d_val;
+                  }
+                  if (!symtab || !strtab || !jmprel) return 0;
+                  size_t count = pltrelsz / sizeof(Elf64_Rela);
+                  for (size_t i = 0; i < count; i++) {
+                      uint32_t symIdx = ELF64_R_SYM(jmprel[i].r_info);
+                      if (strcmp(strtab + symtab[symIdx].st_name, c->sym) == 0) {
+                          void** gotEntry = (void**)(info->dlpi_addr + jmprel[i].r_offset);
+                          uintptr_t page = (uintptr_t)gotEntry & ~(sysconf(_SC_PAGESIZE) - 1);
+                          mprotect((void*)page, sysconf(_SC_PAGESIZE), PROT_READ | PROT_WRITE);
+                          if (c->of) *c->of = *gotEntry;
+                          *gotEntry = c->nf;
+                          c->ok = true;
+                          return 1;
+                      }
+                  }
+                  return 0;
+              }, &ctx);
+              return ctx.ok;
           }
+          EOF
+      - name: Append UI to main.cpp
+        run: |
+          cat << 'EOF' >> mod_src/main.cpp
+          void DrawOverlay(int w, int h) {
+              ImGuiIO& io = ImGui::GetIO();
+              io.DisplaySize = ImVec2((float)w, (float)h);
+              io.AddMousePosEvent(mX, mY);
+              io.AddMouseButtonEvent(0, mL);
 
-          void (*orig_GameUpdate)(void*) = nullptr;
-          void hook_GameUpdate(void* inst) {
-              if (orig_GameUpdate) orig_GameUpdate(inst);
+              ImGui_ImplOpenGL3_NewFrame();
+              ImGui::NewFrame();
 
-              if (Unity_GetMainCamera && Unity_SetFOV) {
-                  void* cam = Unity_GetMainCamera();
-                  if (cam) Unity_SetFOV(cam, g_Fov);
+              float hudW = 248.0f, hudH = 112.0f;
+              ImGui::SetNextWindowPos(ImVec2(w - hudW - 10.0f, h - hudH - 10.0f), ImGuiCond_Always);
+              ImGui::SetNextWindowSize(ImVec2(hudW, hudH), ImGuiCond_Always);
+              ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(2, 2));
+              ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(2, 2));
+              ImGui::Begin("##KbdMouseHUD", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoBackground);
+
+              auto K = [](const char* txt, bool active, float kw) {
+                  ImGui::PushStyleColor(ImGuiCol_Button, active ? ImVec4(1.0f, 1.0f, 1.0f, 0.92f) : ImVec4(0.08f, 0.08f, 0.08f, 0.55f));
+                  ImGui::PushStyleColor(ImGuiCol_Text, active ? ImVec4(0.05f, 0.05f, 0.05f, 1.0f) : ImVec4(0.95f, 0.95f, 0.95f, 0.90f));
+                  ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.85f, 0.85f, 0.85f, 0.45f));
+                  ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
+                  ImGui::Button(txt, ImVec2(kw, 19.0f));
+                  ImGui::PopStyleVar();
+                  ImGui::PopStyleColor(3);
+              };
+
+              K("~",kTilde,20); ImGui::SameLine(); K("1",k1,22); ImGui::SameLine(); K("2",k2,22); ImGui::SameLine(); K("3",k3,22); ImGui::SameLine(); K("4",k4,22); ImGui::SameLine(); K("5",k5,22); ImGui::SameLine(); K("7",k7,22);
+              K("TAB",kTab,30); ImGui::SameLine(); K("Q",kQ,22); ImGui::SameLine(); K("W",kW,22); ImGui::SameLine(); K("E",kE,22); ImGui::SameLine(); K("R",kR,22); ImGui::SameLine(); K("T",kT,22);
+              K("CAPS",kCaps,36); ImGui::SameLine(); K("A",kA,22); ImGui::SameLine(); K("S",kS,22); ImGui::SameLine(); K("D",kD,22); ImGui::SameLine(); K("F",kF,22); ImGui::SameLine(); K("G",kG,22);
+              K("SHIFT",kShift,42); ImGui::SameLine(); K("Z",kZ,22); ImGui::SameLine(); K("X",kX,22); ImGui::SameLine(); K("C",kC,22); ImGui::SameLine(); K("V",kV,22); ImGui::SameLine(); K("B",kB,22);
+              K("CTRL",kCtrl,38); ImGui::SameLine(); K("ALT",kAlt,32); ImGui::SameLine(); K("SPACE",kSpace,86);
+
+              ImDrawList* dl = ImGui::GetWindowDrawList();
+              ImVec2 mp = ImVec2(w - 54.0f, h - 98.0f);
+              ImU32 colOff = IM_COL32(20, 20, 20, 145);
+              ImU32 colOn  = IM_COL32(255, 255, 255, 235);
+              ImU32 colBrd = IM_COL32(220, 220, 220, 130);
+              dl->AddRectFilled(mp, ImVec2(mp.x + 21, mp.y + 30), mL ? colOn : colOff, 6.0f, ImDrawFlags_RoundCornersTopLeft);
+              dl->AddRectFilled(ImVec2(mp.x + 22, mp.y), ImVec2(mp.x + 43, mp.y + 30), mR ? colOn : colOff, 6.0f, ImDrawFlags_RoundCornersTopRight);
+              dl->AddRectFilled(mp, ImVec2(mp.x + 43, mp.y + 72), colOff, 10.0f, ImDrawFlags_RoundCornersBottom);
+              dl->AddRect(mp, ImVec2(mp.x + 43, mp.y + 72), colBrd, 10.0f, 0, 1.2f);
+
+              ImGui::End();
+              ImGui::PopStyleVar(2);
+
+              if (g_ShowReShade) {
+                  ImGui::SetNextWindowPos(ImVec2(w * 0.5f - 190.0f, h * 0.5f - 190.0f), ImGuiCond_FirstUseEver);
+                  ImGui::SetNextWindowSize(ImVec2(380.0f, 380.0f), ImGuiCond_FirstUseEver);
+                  if (ImGui::Begin("ReShade Pro [TAB]", &g_ShowReShade)) {
+                      ImGui::SliderFloat("FOV", &g_Fov, 60.0f, 105.0f, "%.0f");
+                      ImGui::Separator();
+                      for (int i = 0; i < 10; i++) {
+                          ImGui::PushID(i);
+                          ImGui::Checkbox(g_Fx[i].name, &g_Fx[i].on);
+                          if (g_Fx[i].on) {
+                              ImGui::SameLine(150);
+                              ImGui::SetNextItemWidth(160);
+                              ImGui::SliderFloat("##v", &g_Fx[i].val, 0.0f, 1.0f, "%.2f");
+                          }
+                          ImGui::PopID();
+                      }
+                  }
+                  ImGui::End();
               }
 
-              if (Unity_GetKeyDown) {
-                  if (Unity_GetKeyDown(9)) g_ShowReShade = !g_ShowReShade; // TAB
-                  if (Unity_GetKeyDown(55)) { // 7
-                      g_SlowMo = !g_SlowMo;
-                      if (Unity_SetTimeScale) Unity_SetTimeScale(g_SlowMo ? 0.2f : 1.0f);
+              ImGui::Render();
+              ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+          }
+          EOF
+      - name: Append Safe Loop to main.cpp
+        run: |
+          cat << 'EOF' >> mod_src/main.cpp
+          EGLBoolean (*orig_eglSwapBuffers)(EGLDisplay, EGLSurface) = nullptr;
+          EGLBoolean hook_eglSwapBuffers(EGLDisplay dpy, EGLSurface surface) {
+              EGLint w = 0, h = 0;
+              eglQuerySurface(dpy, surface, EGL_WIDTH, &w);
+              eglQuerySurface(dpy, surface, EGL_HEIGHT, &h);
+              if (!g_InitGL && w > 0 && h > 0) {
+                  ImGui::CreateContext();
+                  ImGui::StyleColorsDark();
+                  ImGui_ImplOpenGL3_Init("#version 300 es");
+                  g_InitGL = true;
+              }
+              if (g_InitGL) DrawOverlay(w, h);
+              return orig_eglSwapBuffers(dpy, surface);
+          }
+
+          void* SafeWorkerThread(void*) {
+              sleep(4);
+              HookPLT("libunity.so", "eglSwapBuffers", (void*)hook_eglSwapBuffers, (void**)&orig_eglSwapBuffers);
+
+              void* il2cpp = nullptr;
+              while (!il2cpp) { il2cpp = dlopen("libil2cpp.so", RTLD_NOW); usleep(250000); }
+              sleep(2);
+
+              auto domain_get = (il2cpp_domain_get_t)dlsym(il2cpp, "il2cpp_domain_get");
+              auto thread_attach = (il2cpp_thread_attach_t)dlsym(il2cpp, "il2cpp_thread_attach");
+              auto resolve_icall = (il2cpp_resolve_icall_t)dlsym(il2cpp, "il2cpp_resolve_icall");
+
+              if (!domain_get || !thread_attach || !resolve_icall) return nullptr;
+              void* domain = domain_get();
+              while (!domain) { usleep(200000); domain = domain_get(); }
+              thread_attach(domain);
+
+              Unity_GetKey = (KeyFn_t)resolve_icall("UnityEngine.Input::GetKeyInt(UnityEngine.KeyCode)");
+              Unity_GetKeyDown = (KeyFn_t)resolve_icall("UnityEngine.Input::GetKeyDownInt(UnityEngine.KeyCode)");
+              Unity_GetMouseButton = (MouseFn_t)resolve_icall("UnityEngine.Input::GetMouseButton(System.Int32)");
+              Unity_GetMousePos = (MousePosFn_t)resolve_icall("UnityEngine.Input::get_mousePosition_Injected(UnityEngine.Vector3&)");
+              Unity_GetScreenHeight = (ScreenDimFn_t)resolve_icall("UnityEngine.Screen::get_height()");
+              Unity_SetTimeScale = (set_timeScale_t)resolve_icall("UnityEngine.Time::set_timeScale(System.Single)");
+              Unity_LoadScene = (LoadScene_t)resolve_icall("UnityEngine.SceneManagement.SceneManager::LoadScene(System.Int32)");
+              Unity_GetMainCamera = (get_main_camera_t)resolve_icall("UnityEngine.Camera::get_main()");
+              Unity_SetFOV = (set_fov_t)resolve_icall("UnityEngine.Camera::set_fieldOfView(System.Single)");
+              Unity_GetActiveScene = (GetActiveScene_t)resolve_icall("UnityEngine.SceneManagement.SceneManager::GetActiveScene_Injected(UnityEngine.SceneManagement.Scene&)");
+              Unity_GetBuildIndex = (GetBuildIndex_t)resolve_icall("UnityEngine.SceneManagement.Scene::GetBuildIndexInternal(System.Int32)");
+
+              bool prevTab = false, prev7 = false, prevV = false;
+
+              while (true) {
+                  usleep(16000);
+                  if (Unity_GetMainCamera && Unity_SetFOV) {
+                      void* cam = Unity_GetMainCamera();
+                      if (cam) Unity_SetFOV(cam, g_Fov);
                   }
-                  if (Unity_GetKeyDown(118) && Unity_GetActiveScene && Unity_GetBuildIndex && Unity_LoadScene) { // V
-                      Scene sc{0}; Unity_GetActiveScene(&sc);
-                      int idx = Unity_GetBuildIndex(sc.m_Handle);
-                      if (idx > 0) {
-                          g_SlowMo = false;
-                          if (Unity_SetTimeScale) Unity_SetTimeScale(1.0f);
-                          Unity_LoadScene(idx);
+                  if (Unity_GetKey) {
+                      kTilde=Unity_GetKey(96); k1=Unity_GetKey(49); k2=Unity_GetKey(50); k3=Unity_GetKey(51); k4=Unity_GetKey(52); k5=Unity_GetKey(53); k7=Unity_GetKey(55);
+                      kTab=Unity_GetKey(9);    kQ=Unity_GetKey(113);kW=Unity_GetKey(119);kE=Unity_GetKey(101);kR=Unity_GetKey(114);kT=Unity_GetKey(116);
+                      kCaps=Unity_GetKey(301); kA=Unity_GetKey(97); kS=Unity_GetKey(115);kD=Unity_GetKey(100);kF=Unity_GetKey(102);kG=Unity_GetKey(103);
+                      kShift=Unity_GetKey(304);kZ=Unity_GetKey(122);kX=Unity_GetKey(120);kC=Unity_GetKey(99); kV=Unity_GetKey(118);kB=Unity_GetKey(98);
+                      kCtrl=Unity_GetKey(306); kAlt=Unity_GetKey(308); kSpace=Unity_GetKey(32);
+
+                      if (kTab && !prevTab) g_ShowReShade = !g_ShowReShade;
+                      if (k7 && !prev7) {
+                          g_SlowMo = !g_SlowMo;
+                          if (Unity_SetTimeScale) Unity_SetTimeScale(g_SlowMo ? 0.2f : 1.0f);
+                      }
+                      if (kV && !prevV && Unity_GetActiveScene && Unity_GetBuildIndex && Unity_LoadScene) {
+                          Scene sc{0}; Unity_GetActiveScene(&sc);
+                          int idx = Unity_GetBuildIndex(sc.m_Handle);
+                          if (idx > 0) {
+                              g_SlowMo = false;
+                              if (Unity_SetTimeScale) Unity_SetTimeScale(1.0f);
+                              Unity_LoadScene(idx);
+                          }
+                      }
+                      prevTab = kTab; prev7 = k7; prevV = kV;
+                  }
+                  if (Unity_GetMouseButton) { mL = Unity_GetMouseButton(0); mR = Unity_GetMouseButton(1); }
+                  if (Unity_GetMousePos && Unity_GetScreenHeight) {
+                      Vector3 p{0,0,0}; Unity_GetMousePos(&p);
+                      mX = p.x; mY = (float)Unity_GetScreenHeight() - p.y;
+                  }
+              }
+              return nullptr;
+          }
+
+          extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* reserved) {
+              pthread_t pt;
+              pthread_create(&pt, nullptr, SafeWorkerThread, nullptr);
+              Dl_info info;
+              if (dladdr((void*)JNI_OnLoad, &info) && info.dli_fname) {
+                  char path[512];
+                  snprintf(path, sizeof(path), "%s", info.dli_fname);
+                  char* s = strrchr(path, '/');
+                  if (s) {
+                      strcpy(s + 1, "libmain_orig.so");
+                      void* orig = dlopen(path, RTLD_NOW);
+                      if (orig) {
+                          typedef jint (*JNI_OnLoad_t)(JavaVM*, void*);
+                          auto fn = (JNI_OnLoad_t)dlsym(orig, "JNI_OnLoad");
+                          if (fn) return fn(vm, reserved);
                       }
                   }
               }
-
-              if (Unity_GetKey) {
-                  kTilde=Unity_GetKey(96); k1=Unity_GetKey(49); k2=Unity_GetKey(50); k3=Unity_GetKey(51); k4=Unity_GetKey(52); k5=Unity_GetKey(53); k7=Unity_GetKey(55);
-                  kTab=Unity_GetKey(9);    kQ=Unity_GetKey(113);kW=Unity_GetKey(119);kE=Unity_GetKey(101);kR=Unity_GetKey(114);kT=Unity_GetKey(116);
-                  kCaps=Unity_GetKey(301); kA=Unity_GetKey(97); kS=Unity_GetKey(115);kD=Unity_GetKey(100);kF=Unity_GetKey(102);kG=Unity_GetKey(103);
-                  kShift=Unity_GetKey(304);kZ=Unity_GetKey(122);kX=Unity_GetKey(120);kC=Unity_GetKey(99); kV=Unity_GetKey(118);kB=Unity_GetKey(98);
-                  kCtrl=Unity_GetKey(306); kAlt=Unity_GetKey(308); kSpace=Unity_GetKey(32);
-              }
-
-              if (Unity_GetMouseButton) {
-                  mL = Unity_GetMouseButton(0);
-                  mR = Unity_GetMouseButton(1);
-              }
-              if (Unity_GetMousePos && Unity_GetScreenHeight) {
-                  Vector3 p{0,0,0}; Unity_GetMousePos(&p);
-                  mX = p.x;
-                  mY = (float)Unity_GetScreenHeight() - p.y;
-              }
+              return JNI_VERSION_1_6;
           }
           EOF
       - name: Compile libmain.so and Repack APK
@@ -200,6 +356,7 @@ jobs:
           $ANDROID_HOME/build-tools/${{ env.BUILD_TOOLS_VERSION }}/zipalign -v -p 4 unsigned.apk aligned.apk
           keytool -genkey -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
           $ANDROID_HOME/build-tools/${{ env.BUILD_TOOLS_VERSION }}/apksigner sign --ks debug.keystore --ks-pass pass:android --key-pass pass:android --out Granny_Legacy_Pro_Signed.apk aligned.apk
+
       - name: Upload Final APK Artifact
         uses: actions/upload-artifact@v4
         with:
