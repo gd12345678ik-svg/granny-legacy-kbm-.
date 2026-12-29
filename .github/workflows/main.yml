@@ -1,19 +1,92 @@
-static float cam_fov = 105.0f;
-static int mb_take = 0, mb_fire = 1; // ЛКМ - взять, ПКМ - выстрел
-static int kb_drop = 32, kb_sit = 101, kb_hide = 114, kb_up = 98, kb_reset = 118;
-static int rebind_idx = -1;
-static bool shade_bright = true, shade_glow = true;
-bool is_menu = (fn_find_obj(str_play) != nullptr || fn_find_obj(str_vis) != nullptr);
-if (is_menu) {
-    HideTouchObj("Joystick"); HideTouchObj("DropButton"); HideTouchObj("CrouchButton");
-    // Прицел, иконку E, SPACE DROP и таймер пропускаем; виджет клавы/мыши рисуется ниже как раньше
-}
-if (!is_menu && shade_bright) fn_set_ambient(2.5f); // Осветляет тёмные зоны и подвал
-if (!is_menu && shade_glow) fn_set_reflect(2.2f);   // Усиливает блики и свечение предметов
-if (!is_menu && !g_pause_open) {
-    if (fn_mbtndown(mb_take)) ClickUnityBtn("UseButton");   // ЛКМ - взять
-    if (fn_mbtndown(mb_fire)) ClickUnityBtn("ShootButton"); // ПКМ - выстрелить
-    if (fn_keydown(kb_drop))  ClickUnityBtn("DropButton");  // Space - дроп
-    if (fn_keydown(kb_sit))   ClickUnityBtn("CrouchButton");// E - присед
-    if (fn_keydown(kb_hide))  ClickUnityBtn("BedButton");   // R - под кровать/в шкаф
-}
+name: Build Granny Legacy KBM
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Prepare APK and NDK
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq zip unzip
+          pip install -q gdown
+          gdown 1Fieh976vrApGH2xCjPYqIOaNApz4p5oD -O base.apk
+          unzip -q base.apk "lib/arm64-v8a/libmain.so" -d orig
+          mkdir -p patch/lib/arm64-v8a
+          cp orig/lib/arm64-v8a/libmain.so patch/lib/arm64-v8a/libmain_orig.so
+          cat << 'EOF' > mod.cpp
+          #include <jni.h>
+          #include <dlfcn.h>
+          #include <pthread.h>
+          #include <unistd.h>
+          #include <cstring>
+          #include <cstdio>
+          #include <cmath>
+          #include <link.h>
+          #include <elf.h>
+          #include <sys/mman.h>
+          #include <EGL/egl.h>
+          #include <GLES3/gl3.h>
+
+          static void *h_orig = nullptr, *h_il2cpp = nullptr;
+          static bool g_ready = false, g_pause = false, g_controls = false, g_reshade = false;
+          static float g_sens = 2.5f, g_fov = 105.0f, g_rx = 0.0f, g_ry = 0.0f;
+          static bool fx_bright = true, fx_glow = true;
+          static int b_take = 0, b_fire = 1, k_drop = 32, k_sit = 101, k_hide = 114, k_up = 98, k_reset = 118;
+          static int rebind_slot = -1;
+          static void* (*fn_cam)() = nullptr;
+          static void (*fn_fov)(void*, float) = nullptr;
+          static void* (*fn_find)(void*) = nullptr;
+          static void (*fn_active)(void*, bool) = nullptr;
+          static void (*fn_ambient)(float) = nullptr;
+          static void (*fn_reflect)(float) = nullptr;
+          static void HideObj(const char* name) {
+              if (!fn_find || !fn_active || !new_str) return;
+              void* go = fn_find(new_str(name));
+              if (go) fn_active(go, false);
+          }
+
+          static void UpdateLogic(bool is_menu) {
+              if (is_menu) {
+                  HideObj("Joystick"); HideObj("DropButton"); HideObj("CrouchButton");
+                  return;
+              }
+              if (fn_cam && fn_fov && fn_cam()) fn_fov(fn_cam(), g_fov);
+              if (fn_ambient) fn_ambient(fx_bright ? 2.5f : 1.0f);
+              if (fn_reflect) fn_reflect(fx_glow ? 2.2f : 1.0f);
+          }
+              if (g_pause) {
+                  float px = (sw - 420.0f) * 0.5f, py = (sh - 440.0f) * 0.5f;
+                  Rect(px, py, 420.0f, 440.0f, sw, sh, 0.04f, 0.04f, 0.04f, 0.94f);
+                  DrawText("PAUSED [ESC]", px + 120.0f, py + 20.0f, 2.6f, sw, sh, 1.0f, 1.0f, 1.0f);
+                  // Кнопка CONTROLS и кликабельные слоты переназначения (0..6)
+                  Rect(px + 30.0f, py + 70.0f, 360.0f, 38.0f, sw, sh, 0.9f, 0.75f, 0.1f, 0.95f);
+                  DrawText(g_controls ? "HIDE CONTROLS" : "REBIND CONTROLS", px + 95.0f, py + 81.0f, 2.1f, sw, sh, 0.05f, 0.05f, 0.05f);
+                  if (click && ClickIn(cx, cy, px + 30.0f, py + 70.0f, 360.0f, 38.0f)) g_controls = !g_controls;
+                  if (g_controls) {
+                      const char* names[7] = {"TAKE (LMB)", "FIRE (RMB)", "DROP (SPACE)", "SIT (E)", "HIDE (R)", "FAST UP (B)", "RESTART (V)"};
+                      for (int i = 0; i < 7; i++) {
+                          float ry = py + 120.0f + i * 36.0f;
+                          Rect(px + 30.0f, ry, 360.0f, 30.0f, sw, sh, rebind_slot == i ? 0.3f : 0.15f, 0.15f, 0.15f, 0.9f);
+                          DrawText(rebind_slot == i ? "PRESS ANY KEY..." : names[i], px + 45.0f, ry + 7.0f, 1.9f, sw, sh, 1.0f, 1.0f, 1.0f);
+                          if (click && ClickIn(cx, cy, px + 30.0f, ry, 360.0f, 30.0f)) rebind_slot = i;
+                      }
+                  }
+              }
+              if (g_reshade) {
+                  Rect(25.0f, 70.0f, 360.0f, 160.0f, sw, sh, 0.04f, 0.04f, 0.04f, 0.94f);
+                  DrawText("RESHADE [TAB]", 45.0f, 88.0f, 2.3f, sw, sh, 1.0f, 1.0f, 1.0f);
+                  Rect(45.0f, 130.0f, 320.0f, 36.0f, sw, sh, fx_bright ? 0.2f : 0.12f, fx_bright ? 0.4f : 0.12f, 0.15f, 0.9f);
+                  DrawText(fx_bright ? "HOLLOW BRIGHT: ON" : "HOLLOW BRIGHT: OFF", 58.0f, 140.0f, 2.0f, sw, sh, 1.0f, 1.0f, 1.0f);
+                  if (click && ClickIn(cx, cy, 45.0f, 130.0f, 320.0f, 36.0f)) fx_bright = !fx_bright;
+                  Rect(45.0f, 178.0f, 320.0f, 36.0f, sw, sh, fx_glow ? 0.2f : 0.12f, fx_glow ? 0.4f : 0.12f, 0.15f, 0.9f);
+                  DrawText(fx_glow ? "MAGIC BLOOM: ON" : "MAGIC BLOOM: OFF", 58.0f, 188.0f, 2.0f, sw, sh, 1.0f, 1.0f, 1.0f);
+                  if (click && ClickIn(cx, cy, 45.0f, 178.0f, 320.0f, 36.0f)) fx_glow = !fx_glow;
+              }
+          }
+          BT=$(ls -d /usr/local/lib/android/sdk/build-tools/* | tail -1)
+          "$BT/zipalign" -f 4 base.apk ready.apk
+          keytool -genkey -v -keystore k.jks -alias a -keyalg RSA -keysize 2048 -validity 999 -storepass 123456 -keypass 123456 -dname "CN=M"
+          "$BT/apksigner" sign --ks k.jks --ks-pass pass:123456 --out FinalMod.apk ready.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FinalMod
+          path: FinalMod.apk
