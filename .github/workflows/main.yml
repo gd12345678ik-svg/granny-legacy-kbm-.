@@ -11,7 +11,7 @@ jobs:
       - name: Install Tools
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq unzip wget dotnet-runtime-8.0
+          sudo apt-get install -y -qq unzip wget
 
       - name: Dump IL2CPP Classes
         run: |
@@ -22,5 +22,5 @@ jobs:
           wget -q "${U1}/Perfare/Il2CppDumper/releases/download/v6.7.46/Il2CppDumper-net6-linux-v6.7.46.zip"
           unzip -q Il2CppDumper-net6-linux-v6.7.46.zip -d dumper
           chmod +x dumper/Il2CppDumper
-          ./dumper/Il2CppDumper dump_in/lib/arm64-v8a/libil2cpp.so dump_in/assets/bin/Data/Managed/Metadata/global-metadata.dat dump_out
+          DOTNET_ROLL_FORWARD=Major ./dumper/Il2CppDumper dump_in/lib/arm64-v8a/libil2cpp.so dump_in/assets/bin/Data/Managed/Metadata/global-metadata.dat dump_out
           grep -B 10 -A 10 -E "BeginEscape|ApplySeed|ApplyPreset|BGRestart|CamFov" dump_out/dump.cs | head -n 110
