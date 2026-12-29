@@ -79,6 +79,8 @@ jobs:
           typedef void* (*il2cpp_class_from_name_t)(void*, const char*, const char*);
           typedef MethodInfo* (*il2cpp_class_get_method_from_name_t)(void*, const char*, int);
           typedef void* (*il2cpp_class_get_methods_t)(void*, void**);
+          typedef const char* (*il2cpp_method_get_name_t)(MethodInfo*);
+          typedef uint32_t (*il2cpp_method_get_param_count_t)(MethodInfo*);
           typedef void* (*il2cpp_resolve_icall_t)(const char*);
           typedef void* (*il2cpp_array_new_t)(void*, uintptr_t);
           typedef void* (*il2cpp_class_get_type_t)(void*);
@@ -92,13 +94,9 @@ jobs:
           typedef int (*IntFn_t)();
           typedef void (*set_timeScale_t)(float);
           typedef void (*LoadScene_t)(int);
-          typedef void (*LoadSceneStr_t)(void*);
-          typedef void* (*GetSceneName_t)(int);
           typedef void* (*get_main_camera_t)();
           typedef int (*GetAllCameras_t)(void*);
           typedef void (*set_fov_t)(void*, float);
-          typedef void (*GetActiveScene_t)(Scene*);
-          typedef int (*GetBuildIndex_t)(int);
           typedef void* (*FindObjectsOfType_t)(void*, bool);
           typedef void (*SliderSetMax_t)(void*, float);
           typedef float (*SliderGetMax_t)(void*);
@@ -110,22 +108,20 @@ jobs:
           static IntFn_t Unity_GetScreenHeight = nullptr;
           static set_timeScale_t Unity_SetTimeScale = nullptr;
           static LoadScene_t Unity_LoadScene = nullptr;
-          static LoadSceneStr_t Unity_LoadSceneStr = nullptr;
-          static GetSceneName_t Unity_GetSceneName = nullptr;
           static get_main_camera_t Unity_GetMainCamera = nullptr;
           static IntFn_t Unity_GetAllCamerasCount = nullptr;
           static GetAllCameras_t Unity_GetAllCameras = nullptr;
           static set_fov_t Unity_SetFOV = nullptr;
-          static GetActiveScene_t Unity_GetActiveScene = nullptr;
-          static GetBuildIndex_t Unity_GetBuildIndex = nullptr;
           static FindObjectsOfType_t Unity_FindObjects = nullptr;
           static SliderSetMax_t Unity_SliderSetMax = nullptr;
           static SliderGetMax_t Unity_SliderGetMax = nullptr;
-          static BGRestartFn_t Game_BGRestart = nullptr;
+          static BGRestartFn_t Game_BGRestart[8] = {nullptr};
+          static int g_BGRestartCount = 0;
 
           static void* g_CamArray = nullptr;
           static void* g_SliderSysType = nullptr;
           static void* g_BGRestartSysType = nullptr;
+          static void* g_GrannySysType = nullptr;
           static void* g_FovClasses[3] = {nullptr, nullptr, nullptr};
           static void* g_FovSysTypes[3] = {nullptr, nullptr, nullptr};
           static void* g_Il2CppDomain = nullptr;
@@ -293,7 +289,7 @@ jobs:
                       size_t off = fn_field_offset(field);
                       if (off >= 16 && off < 256) {
                           float* valPtr = (float*)((uintptr_t)items[i] + off);
-                          if (*valPtr >= 55.0f && *valPtr <= 96.0f) {
+                          if (*valPtr >= 55.0f && *valPtr <= 105.0f) {
                               *valPtr = g_Fov;
                           }
                       }
@@ -310,27 +306,23 @@ jobs:
                   g_SlowMo = false;
                   if (Unity_SetTimeScale) Unity_SetTimeScale(1.0f);
 
-                  if (g_BGRestartSysType && Game_BGRestart && Unity_FindObjects) {
+                  if (g_BGRestartSysType && Unity_FindObjects) {
                       void* arr = Unity_FindObjects(g_BGRestartSysType, true);
                       if (arr) {
                           int len = *(int*)((uintptr_t)arr + 24);
                           void** items = (void**)((uintptr_t)arr + 32);
                           if (len > 0 && items[0]) {
-                              Game_BGRestart(items[0]);
+                              for (int m = 0; m < g_BGRestartCount; m++) {
+                                  if (Game_BGRestart[m]) Game_BGRestart[m](items[0]);
+                              }
                           }
                       }
                   }
 
-                  if (Unity_GetActiveScene && Unity_GetBuildIndex) {
-                      Scene sc{0};
-                      Unity_GetActiveScene(&sc);
-                      int idx = Unity_GetBuildIndex(sc.m_Handle);
-                      if (idx > 0) {
-                          if (Unity_GetSceneName && Unity_LoadSceneStr) {
-                              void* sName = Unity_GetSceneName(sc.m_Handle);
-                              if (sName) Unity_LoadSceneStr(sName);
-                          }
-                          if (Unity_LoadScene) Unity_LoadScene(idx);
+                  if (g_GrannySysType && Unity_FindObjects && Unity_LoadScene) {
+                      void* gArr = Unity_FindObjects(g_GrannySysType, true);
+                      if (gArr && *(int*)((uintptr_t)gArr + 24) > 0) {
+                          Unity_LoadScene(1);
                       }
                   }
               }
@@ -425,6 +417,8 @@ jobs:
               auto class_from_name = (il2cpp_class_from_name_t)dlsym(il2cpp, "il2cpp_class_from_name");
               auto get_method = (il2cpp_class_get_method_from_name_t)dlsym(il2cpp, "il2cpp_class_get_method_from_name");
               auto get_methods = (il2cpp_class_get_methods_t)dlsym(il2cpp, "il2cpp_class_get_methods");
+              auto method_get_name = (il2cpp_method_get_name_t)dlsym(il2cpp, "il2cpp_method_get_name");
+              auto method_param_cnt = (il2cpp_method_get_param_count_t)dlsym(il2cpp, "il2cpp_method_get_param_count");
               auto class_get_type = (il2cpp_class_get_type_t)dlsym(il2cpp, "il2cpp_class_get_type");
               auto type_get_object = (il2cpp_type_get_object_t)dlsym(il2cpp, "il2cpp_type_get_object");
               auto array_new = (il2cpp_array_new_t)dlsym(il2cpp, "il2cpp_array_new");
@@ -445,7 +439,13 @@ jobs:
                       void* img = assembly_get_image(assemblies[i]);
                       if (!img) continue;
                       void* camClass = class_from_name(img, "UnityEngine", "Camera");
-                      if (camClass && array_new && !g_CamArray) g_CamArray = array_new(camClass, 16);
+                      if (camClass) {
+                          if (array_new && !g_CamArray) g_CamArray = array_new(camClass, 16);
+                          if (get_method && !Unity_SetFOV) {
+                              MethodInfo* mFov = get_method(camClass, "set_fieldOfView", 1);
+                              if (mFov) Unity_SetFOV = (set_fov_t)mFov->methodPointer;
+                          }
+                      }
 
                       void* sliderClass = class_from_name(img, "UnityEngine.UI", "Slider");
                       if (sliderClass && class_get_type && type_get_object && get_method) {
@@ -462,15 +462,22 @@ jobs:
                           if (mLoad) Unity_LoadScene = (LoadScene_t)mLoad->methodPointer;
                       }
 
+                      if (class_get_type && type_get_object && !g_GrannySysType) {
+                          void* grClass = class_from_name(img, "", "AIGranny");
+                          if (!grClass) grClass = class_from_name(img, "", "AI_Granny");
+                          if (grClass) g_GrannySysType = type_get_object(class_get_type(grClass));
+                      }
+
                       void* bgClass = class_from_name(img, "", "BGRestart");
                       if (bgClass && class_get_type && type_get_object && !g_BGRestartSysType) {
                           g_BGRestartSysType = type_get_object(class_get_type(bgClass));
-                          if (get_methods) {
+                          if (get_methods && method_get_name && method_param_cnt) {
                               void* mIter = nullptr;
                               while (MethodInfo* mi = (MethodInfo*)get_methods(bgClass, &mIter)) {
-                                  if (mi && mi->methodPointer) {
-                                      Game_BGRestart = (BGRestartFn_t)mi->methodPointer;
-                                      break;
+                                  if (!mi || !mi->methodPointer) continue;
+                                  const char* mn = method_get_name(mi);
+                                  if (mn && strcmp(mn, ".ctor") != 0 && method_param_cnt(mi) == 0 && g_BGRestartCount < 8) {
+                                      Game_BGRestart[g_BGRestartCount++] = (BGRestartFn_t)mi->methodPointer;
                                   }
                               }
                           }
@@ -506,11 +513,6 @@ jobs:
               Unity_GetMainCamera = (get_main_camera_t)resolve_icall("UnityEngine.Camera::get_main()");
               Unity_GetAllCamerasCount = (IntFn_t)resolve_icall("UnityEngine.Camera::get_allCamerasCount()");
               Unity_GetAllCameras = (GetAllCameras_t)resolve_icall("UnityEngine.Camera::GetAllCameras(UnityEngine.Camera[])");
-              Unity_SetFOV = (set_fov_t)resolve_icall("UnityEngine.Camera::set_fieldOfView(System.Single)");
-              Unity_GetActiveScene = (GetActiveScene_t)resolve_icall("UnityEngine.SceneManagement.SceneManager::GetActiveScene_Injected(UnityEngine.SceneManagement.Scene&)");
-              Unity_GetBuildIndex = (GetBuildIndex_t)resolve_icall("UnityEngine.SceneManagement.Scene::GetBuildIndexInternal(System.Int32)");
-              Unity_GetSceneName = (GetSceneName_t)resolve_icall("UnityEngine.SceneManagement.Scene::GetNameInternal(System.Int32)");
-              Unity_LoadSceneStr = (LoadSceneStr_t)resolve_icall("UnityEngine.SceneManagement.SceneManager::LoadScene(System.String)");
 
               bool prevTab = false, prev7 = false, prevV = false;
 
