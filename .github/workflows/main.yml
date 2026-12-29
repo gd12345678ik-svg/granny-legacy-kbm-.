@@ -64,6 +64,7 @@ jobs:
           #include <cstring>
           #include <cstdint>
           #include <cstdio>
+          #include <cmath>
 
           #include "imgui.h"
           #include "imgui_impl_opengl3.h"
@@ -79,9 +80,8 @@ jobs:
           typedef MethodInfo* (*il2cpp_class_get_method_from_name_t)(void*, const char*, int);
           typedef void* (*il2cpp_resolve_icall_t)(const char*);
           typedef void* (*il2cpp_array_new_t)(void*, uintptr_t);
-          typedef void* (*il2cpp_class_get_type_t)(void*);
-          typedef void* (*il2cpp_type_get_object_t)(void*);
           typedef void* (*il2cpp_runtime_invoke_t)(MethodInfo*, void*, void**, void**);
+          typedef void* (*il2cpp_object_unbox_t)(void*);
           typedef void* (*il2cpp_string_new_t)(const char*);
 
           typedef bool (*KeyFn_t)(int);
@@ -89,31 +89,26 @@ jobs:
           typedef void (*MousePosFn_t)(Vector3*);
           typedef int (*IntFn_t)();
           typedef void (*set_timeScale_t)(float);
-          typedef void* (*get_main_camera_t)();
-          typedef int (*GetAllCameras_t)(void*);
-          typedef void* (*FindObjectsOfType_t)(void*, bool);
-          typedef float (*GetAxisFn_t)(void*);
 
           static KeyFn_t Unity_GetKey = nullptr;
           static MouseFn_t Unity_GetMouseButton = nullptr;
           static MousePosFn_t Unity_GetMousePos = nullptr;
           static IntFn_t Unity_GetScreenHeight = nullptr;
           static set_timeScale_t Unity_SetTimeScale = nullptr;
-          static get_main_camera_t Unity_GetMainCamera = nullptr;
-          static IntFn_t Unity_GetAllCamerasCount = nullptr;
-          static GetAllCameras_t Unity_GetAllCameras = nullptr;
-          static FindObjectsOfType_t Unity_FindObjects = nullptr;
-          static GetAxisFn_t Unity_GetAxis = nullptr;
 
           static il2cpp_runtime_invoke_t fn_runtime_invoke = nullptr;
+          static il2cpp_object_unbox_t fn_object_unbox = nullptr;
           static il2cpp_string_new_t fn_string_new = nullptr;
           static void* g_StrMouseX = nullptr;
           static void* g_StrMouseY = nullptr;
 
+          static MethodInfo* g_MethodGetMainCam = nullptr;
+          static MethodInfo* g_MethodGetAllCams = nullptr;
           static MethodInfo* g_MethodSetFOV = nullptr;
           static MethodInfo* g_MethodLoadScene = nullptr;
+          static MethodInfo* g_MethodGetSceneCnt = nullptr;
+          static MethodInfo* g_MethodGetAxisRaw = nullptr;
           static void* g_CamArray = nullptr;
-          static void* g_GrannySysType = nullptr;
           static void* g_Il2CppDomain = nullptr;
           static il2cpp_thread_attach_t g_ThreadAttach = nullptr;
 
@@ -233,7 +228,7 @@ jobs:
               ImU32 colBrd = IM_COL32(220, 220, 220, 140);
               dl->AddRectFilled(mp, ImVec2(mp.x + 31, mp.y + 45), mL ? colOn : colOff, 8.0f, ImDrawFlags_RoundCornersTopLeft);
               dl->AddRectFilled(ImVec2(mp.x + 33, mp.y), ImVec2(mp.x + 64, mp.y + 45), mR ? colOn : colOff, 8.0f, ImDrawFlags_RoundCornersTopRight);
-              dl->AddRectFilled(ImVec2(mp.x, mp.y + 47), ImVec2(mp.x + 64, mp.y + 108), colOff, 14.0f, ImDrawFlags_RoundCornersBottom);
+              dl->AddRectFilled(mp, ImVec2(mp.x + 64, mp.y + 108), colOff, 14.0f, ImDrawFlags_RoundCornersBottom);
               dl->AddRect(mp, ImVec2(mp.x + 64, mp.y + 108), colBrd, 14.0f, 0, 1.5f);
 
               float cx = mp.x + 32.0f + g_MouseDotX;
@@ -271,16 +266,22 @@ jobs:
         run: |
           cat << 'EOF' >> mod_src/main.cpp
           void ExecuteMainThreadActions() {
-              if (!g_Il2CppDomain || !g_ThreadAttach || !fn_runtime_invoke) return;
+              if (!g_Il2CppDomain || !g_ThreadAttach || !fn_runtime_invoke || !fn_object_unbox) return;
               g_ThreadAttach(g_Il2CppDomain);
 
               float dx = 0.0f, dy = 0.0f;
-              if (Unity_GetAxis && g_StrMouseX && g_StrMouseY) {
-                  dx = Unity_GetAxis(g_StrMouseX) * 6.0f;
-                  dy = -Unity_GetAxis(g_StrMouseY) * 6.0f;
+              if (g_MethodGetAxisRaw && g_StrMouseX && g_StrMouseY) {
+                  void* exc = nullptr;
+                  void* ax[1] = { g_StrMouseX };
+                  void* resX = fn_runtime_invoke(g_MethodGetAxisRaw, nullptr, ax, &exc);
+                  if (resX && !exc) dx = (*(float*)fn_object_unbox(resX)) * 12.0f;
+
+                  void* ay[1] = { g_StrMouseY };
+                  void* resY = fn_runtime_invoke(g_MethodGetAxisRaw, nullptr, ay, &exc);
+                  if (resY && !exc) dy = -(*(float*)fn_object_unbox(resY)) * 12.0f;
               }
               static float prevMX = mX, prevMY = mY;
-              if (dx == 0.0f && dy == 0.0f) {
+              if (fabsf(dx) < 0.01f && fabsf(dy) < 0.01f) {
                   dx = (mX - prevMX) * 0.45f;
                   dy = (mY - prevMY) * 0.45f;
               }
@@ -288,24 +289,26 @@ jobs:
 
               g_MouseDotX = g_MouseDotX * 0.65f + dx;
               g_MouseDotY = g_MouseDotY * 0.65f + dy;
-              if (g_MouseDotX > 21.0f) g_MouseDotX = 21.0f;
-              if (g_MouseDotX < -21.0f) g_MouseDotX = -21.0f;
-              if (g_MouseDotY > 20.0f) g_MouseDotY = 20.0f;
-              if (g_MouseDotY < -20.0f) g_MouseDotY = -20.0f;
+              float dist = sqrtf(g_MouseDotX * g_MouseDotX + g_MouseDotY * g_MouseDotY);
+              if (dist > 20.0f) {
+                  g_MouseDotX = (g_MouseDotX / dist) * 20.0f;
+                  g_MouseDotY = (g_MouseDotY / dist) * 20.0f;
+              }
 
               if (g_NeedRestart) {
                   g_NeedRestart = false;
                   g_SlowMo = false;
                   if (Unity_SetTimeScale) Unity_SetTimeScale(1.0f);
 
-                  bool inGame = false;
-                  if (g_GrannySysType && Unity_FindObjects) {
-                      void* gArr = Unity_FindObjects(g_GrannySysType, true);
-                      if (gArr && *(int*)((uintptr_t)gArr + 24) > 0) inGame = true;
-                  }
-                  if (inGame && g_MethodLoadScene) {
-                      int sceneIdx = 1;
-                      void* args[1] = { &sceneIdx };
+                  if (g_MethodLoadScene) {
+                      int maxScenes = 2;
+                      if (g_MethodGetSceneCnt) {
+                          void* exc0 = nullptr;
+                          void* rCnt = fn_runtime_invoke(g_MethodGetSceneCnt, nullptr, nullptr, &exc0);
+                          if (rCnt && !exc0) maxScenes = *(int*)fn_object_unbox(rCnt);
+                      }
+                      int targetIdx = (maxScenes > 2) ? (maxScenes - 1) : 1;
+                      void* args[1] = { &targetIdx };
                       void* exc = nullptr;
                       fn_runtime_invoke(g_MethodLoadScene, nullptr, args, &exc);
                   }
@@ -313,20 +316,22 @@ jobs:
 
               if (g_MethodSetFOV) {
                   float targetFov = g_Fov;
-                  void* args[1] = { &targetFov };
+                  void* fArgs[1] = { &targetFov };
                   void* exc = nullptr;
-                  if (Unity_GetMainCamera) {
-                      void* cam = Unity_GetMainCamera();
-                      if (cam) fn_runtime_invoke(g_MethodSetFOV, cam, args, &exc);
+
+                  if (g_MethodGetMainCam) {
+                      void* cam = fn_runtime_invoke(g_MethodGetMainCam, nullptr, nullptr, &exc);
+                      if (cam && !exc) fn_runtime_invoke(g_MethodSetFOV, cam, fArgs, &exc);
                   }
-                  if (g_CamArray && Unity_GetAllCamerasCount && Unity_GetAllCameras) {
-                      int camCnt = Unity_GetAllCamerasCount();
-                      if (camCnt > 0) {
-                          if (camCnt > 16) camCnt = 16;
-                          int filled = Unity_GetAllCameras(g_CamArray);
+                  if (g_MethodGetAllCams && g_CamArray) {
+                      void* cArgs[1] = { g_CamArray };
+                      void* rFilled = fn_runtime_invoke(g_MethodGetAllCams, nullptr, cArgs, &exc);
+                      if (rFilled && !exc) {
+                          int filled = *(int*)fn_object_unbox(rFilled);
+                          if (filled > 16) filled = 16;
                           void** ptrs = (void**)((uintptr_t)g_CamArray + 32);
                           for (int c = 0; c < filled; c++) {
-                              if (ptrs[c]) fn_runtime_invoke(g_MethodSetFOV, ptrs[c], args, &exc);
+                              if (ptrs[c]) fn_runtime_invoke(g_MethodSetFOV, ptrs[c], fArgs, &exc);
                           }
                       }
                   }
@@ -369,10 +374,9 @@ jobs:
               auto assembly_get_image = (il2cpp_assembly_get_image_t)dlsym(il2cpp, "il2cpp_assembly_get_image");
               auto class_from_name = (il2cpp_class_from_name_t)dlsym(il2cpp, "il2cpp_class_from_name");
               auto get_method = (il2cpp_class_get_method_from_name_t)dlsym(il2cpp, "il2cpp_class_get_method_from_name");
-              auto class_get_type = (il2cpp_class_get_type_t)dlsym(il2cpp, "il2cpp_class_get_type");
-              auto type_get_object = (il2cpp_type_get_object_t)dlsym(il2cpp, "il2cpp_type_get_object");
               auto array_new = (il2cpp_array_new_t)dlsym(il2cpp, "il2cpp_array_new");
               fn_runtime_invoke = (il2cpp_runtime_invoke_t)dlsym(il2cpp, "il2cpp_runtime_invoke");
+              fn_object_unbox = (il2cpp_object_unbox_t)dlsym(il2cpp, "il2cpp_object_unbox");
               fn_string_new = (il2cpp_string_new_t)dlsym(il2cpp, "il2cpp_string_new");
 
               if (!domain_get || !g_ThreadAttach || !resolve_icall) return nullptr;
@@ -385,29 +389,30 @@ jobs:
                   g_StrMouseY = fn_string_new("Mouse Y");
               }
 
-              if (get_assemblies && assembly_get_image && class_from_name) {
+              if (get_assemblies && assembly_get_image && class_from_name && get_method) {
                   size_t count = 0;
                   void** assemblies = get_assemblies(g_Il2CppDomain, &count);
                   for (size_t i = 0; i < count; i++) {
                       void* img = assembly_get_image(assemblies[i]);
                       if (!img) continue;
+
                       void* camClass = class_from_name(img, "UnityEngine", "Camera");
                       if (camClass) {
                           if (array_new && !g_CamArray) g_CamArray = array_new(camClass, 16);
-                          if (get_method && !g_MethodSetFOV) {
-                              g_MethodSetFOV = get_method(camClass, "set_fieldOfView", 1);
-                          }
+                          if (!g_MethodGetMainCam) g_MethodGetMainCam = get_method(camClass, "get_main", 0);
+                          if (!g_MethodGetAllCams) g_MethodGetAllCams = get_method(camClass, "GetAllCameras", 1);
+                          if (!g_MethodSetFOV) g_MethodSetFOV = get_method(camClass, "set_fieldOfView", 1);
+                      }
+
+                      void* inpClass = class_from_name(img, "UnityEngine", "Input");
+                      if (inpClass && !g_MethodGetAxisRaw) {
+                          g_MethodGetAxisRaw = get_method(inpClass, "GetAxisRaw", 1);
                       }
 
                       void* smClass = class_from_name(img, "UnityEngine.SceneManagement", "SceneManager");
-                      if (smClass && get_method && !g_MethodLoadScene) {
-                          g_MethodLoadScene = get_method(smClass, "LoadScene", 1);
-                      }
-
-                      if (class_get_type && type_get_object && !g_GrannySysType) {
-                          void* grClass = class_from_name(img, "", "AIGranny");
-                          if (!grClass) grClass = class_from_name(img, "", "AI_Granny");
-                          if (grClass) g_GrannySysType = type_get_object(class_get_type(grClass));
+                      if (smClass) {
+                          if (!g_MethodLoadScene) g_MethodLoadScene = get_method(smClass, "LoadScene", 1);
+                          if (!g_MethodGetSceneCnt) g_MethodGetSceneCnt = get_method(smClass, "get_sceneCountInBuildSettings", 0);
                       }
                   }
               }
@@ -415,16 +420,11 @@ jobs:
       - name: Input Loop and Build APK
         run: |
           cat << 'EOF' >> mod_src/main.cpp
-              Unity_FindObjects = (FindObjectsOfType_t)resolve_icall("UnityEngine.Object::FindObjectsOfType(System.Type,System.Boolean)");
               Unity_GetKey = (KeyFn_t)resolve_icall("UnityEngine.Input::GetKeyInt(UnityEngine.KeyCode)");
               Unity_GetMouseButton = (MouseFn_t)resolve_icall("UnityEngine.Input::GetMouseButton(System.Int32)");
               Unity_GetMousePos = (MousePosFn_t)resolve_icall("UnityEngine.Input::get_mousePosition_Injected(UnityEngine.Vector3&)");
               Unity_GetScreenHeight = (IntFn_t)resolve_icall("UnityEngine.Screen::get_height()");
               Unity_SetTimeScale = (set_timeScale_t)resolve_icall("UnityEngine.Time::set_timeScale(System.Single)");
-              Unity_GetMainCamera = (get_main_camera_t)resolve_icall("UnityEngine.Camera::get_main()");
-              Unity_GetAllCamerasCount = (IntFn_t)resolve_icall("UnityEngine.Camera::get_allCamerasCount()");
-              Unity_GetAllCameras = (GetAllCameras_t)resolve_icall("UnityEngine.Camera::GetAllCameras(UnityEngine.Camera[])");
-              Unity_GetAxis = (GetAxisFn_t)resolve_icall("UnityEngine.Input::GetAxisRaw(System.String)");
 
               bool prevTab = false, prev7 = false, prevV = false;
 
