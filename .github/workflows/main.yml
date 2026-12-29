@@ -557,7 +557,8 @@ jobs:
 
                   Rect(wx + 460.0f, by_bot2, 195.0f, 38.0f, sw, sh, 0.14f, 0.14f, 0.18f, 0.92f);
                   DrawText("SLENDRINA", wx + 485.0f, by_bot2 + 11.0f, 1.95f, sw, sh, 1.0f, 1.0f, 1.0f);
-                  if (click && ClickIn(cx, cy, wx + 460.0f, by_bot2, 195.0f, 38.0f)) sum_slendslendondori = !sum_slendrina;
+                                    if (click && ClickIn(cx, cy, wx + 460.0f, by_bot2, 195.0f, 38.0f)) sum_slendrina = !sum_slendrina;
+
 
       
               DrawCursor(cx, cy, sw, sh);
