@@ -37,7 +37,7 @@ jobs:
 
       - name: Download Base APK
         run: |
-          gdown --id ${{ env.GDRIVE_FILE_ID }} -O base.apk
+          gdown ${{ env.GDRIVE_FILE_ID }} -O base.apk
           ls -lh base.apk
       - name: Generate CMakeLists.txt
         run: |
