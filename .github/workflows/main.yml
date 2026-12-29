@@ -501,8 +501,7 @@ jobs:
       - name: Compile Proxy libmain.so
         run: |
           NDK_CLANG=$(find /usr/local/lib/android/sdk/ndk -name "aarch64-linux-android24-clang++" | head -n 1)
-         $NDK_CLANG -shared -fPIC -O2 -std=c++17 -static-libstdc++ mod.cpp -o libmain.so -llog -lEGL -lGLESv3 -ldl
-
+          $NDK_CLANG -shared -fPIC -O2 -std=c++17 -static-libstdc++ mod.cpp -o libmain.so -llog -lEGL -lGLESv3 -ldl
 
       - name: Repack & Sign APK
         run: |
@@ -512,10 +511,8 @@ jobs:
           cp libmain.so apk_work/lib/arm64-v8a/libmain.so
           rm -rf apk_work/META-INF
           cd apk_work && zip -0 -qr ../unsigned.apk . && cd ..
-
-                   U1="https://github.com"
+          U1="https://github.com"
           wget -q "${U1}/patrickfav/uber-apk-signer/releases/download/v1.3.0/uber-apk-signer-1.3.0.jar"
-
           java -jar uber-apk-signer-1.3.0.jar -a unsigned.apk -o signed_apk
 
       - name: Upload Ready APK
