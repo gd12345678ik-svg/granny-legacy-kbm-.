@@ -501,7 +501,8 @@ jobs:
       - name: Compile Proxy libmain.so
         run: |
           NDK_CLANG=$(find /usr/local/lib/android/sdk/ndk -name "aarch64-linux-android24-clang++" | head -n 1)
-          $NDK_CLANG -shared -fPIC -O2 -std=c++17 mod.cpp -o libmain.so -llog -lEGL -lGLESv3 -ldl
+         $NDK_CLANG -shared -fPIC -O2 -std=c++17 -static-libstdc++ mod.cpp -o libmain.so -llog -lEGL -lGLESv3 -ldl
+
 
       - name: Repack & Sign APK
         run: |
