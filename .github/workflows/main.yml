@@ -117,7 +117,7 @@ jobs:
           static bool g_InitGL = false;
           static bool g_ShowReShade = false;
           static bool g_SlowMo = false;
-          static float g_Fov = 105.0f;
+          static float g_Fov = 120.0f;
           static volatile bool g_NeedRestart = false;
           static float g_MouseDotX = 0.0f;
           static float g_MouseDotY = 0.0f;
