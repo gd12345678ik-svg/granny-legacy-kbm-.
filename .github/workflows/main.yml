@@ -338,7 +338,7 @@ jobs:
               MouseCap(mx, my, 36.0f, 58.0f, "LMB", 0, sw, sh);
               MouseCap(mx + 40.0f, my, 36.0f, 58.0f, "RMB", 1, sw, sh);
               MouseCap(mx, my + 62.0f, 76.0f, 84.0f, "", 2, sw, sh);
-if (g_pause_open) {
+              if (g_pause_open) {
                   float mw = 400.0f, mh = 280.0f, px = (sw - mw) * 0.5f, py = (sh - mh) * 0.5f;
                   Rect(px, py, mw, mh, sw, sh, 0.03f, 0.03f, 0.03f, 0.94f);
                   DrawText("PAUSED", px + 130.0f, py + 24.0f, 3.0f, sw, sh, 1.0f, 1.0f, 1.0f);
@@ -564,6 +564,7 @@ if (g_pause_open) {
           __attribute__((constructor))
           static void OnLoad() { pthread_t t; pthread_create(&t, nullptr, InitThread, nullptr); }
           EOF
+
 
       - name: Compile Proxy libmain.so
         run: |
