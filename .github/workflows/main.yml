@@ -12,15 +12,19 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq p7zip-full
-          dotnet tool install -g Cpp2IL
 
       - name: Dump IL2CPP Classes
         run: |
-          export PATH="$PATH:$HOME/.dotnet/tools"
           pip install -q gdown
           gdown 1Pi9xv8TTPZh_wVIEty2zdBUq_dnKplBp -O base.apk
           7z x -y base.apk -odump_in > /dev/null
-          SO=$(find dump_in -name "libil2cpp.so" | head -n 1)
           META=$(find dump_in -name "global-metadata.dat" | head -n 1)
-          cpp2il --game-path=dump_in --exe-name=UnityPlayer --use-processor=attribute --output-root=dump_out || cpp2il --binary-path="$SO" --metadata-path="$META" --output-root=dump_out
-          grep -rn -B 5 -A 10 -E "BeginEscape|ApplySeed|ApplyPreset|BGRestart|CamFov" dump_out/ | head -n 120
+          python3 -c '
+          import re
+          data = open("'"$META"'", "rb").read()
+          strs = [s.decode("ascii") for s in re.findall(b"[A-Za-z_][A-Za-z0-9_]{2,40}", data)]
+          for i, s in enumerate(strs):
+              if any(k in s for k in ["BeginEscape", "ApplySeed", "ApplyPreset", "BGRestart", "CamFov", "Camera_FovSave"]):
+                  print("---", s, "---")
+                  print("  CTX:", strs[max(0, i-8):min(len(strs), i+12)])
+          '
