@@ -1,30 +1,465 @@
-name: Extract GMM Offsets
+name: Build Final GMM Legacy Pro APK
 
 on:
   push:
   workflow_dispatch:
 
 jobs:
-  dump-offsets:
+  build-gmm-pro:
     runs-on: ubuntu-latest
     steps:
       - name: Install Tools
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq p7zip-full
+          sudo apt-get install -y -qq zip unzip wget default-jdk
 
-      - name: Dump IL2CPP Classes
+      - name: Download Base APK & Write Pro C++ Mod
         run: |
           pip install -q gdown
           gdown 1Pi9xv8TTPZh_wVIEty2zdBUq_dnKplBp -O base.apk
-          7z x -y base.apk -odump_in > /dev/null
-          META=$(find dump_in -name "global-metadata.dat" | head -n 1)
-          python3 -c '
-          import re
-          data = open("'"$META"'", "rb").read()
-          strs = [s.decode("ascii") for s in re.findall(b"[A-Za-z_][A-Za-z0-9_]{2,40}", data)]
-          for i, s in enumerate(strs):
-              if any(k in s for k in ["BeginEscape", "ApplySeed", "ApplyPreset", "BGRestart", "CamFov", "Camera_FovSave"]):
-                  print("---", s, "---")
-                  print("  CTX:", strs[max(0, i-8):min(len(strs), i+12)])
-          '
+          unzip -q base.apk "lib/arm64-v8a/libmain.so" -d orig_lib
+
+          cat << 'EOF' > mod.cpp
+          #include <jni.h>
+          #include <dlfcn.h>
+          #include <pthread.h>
+          #include <unistd.h>
+          #include <cstring>
+          #include <cstdio>
+          #include <cmath>
+          #include <cstdint>
+          #include <ctime>
+          #include <link.h>
+          #include <elf.h>
+          #include <sys/mman.h>
+          #include <EGL/egl.h>
+          #include <GLES3/gl3.h>
+
+          static void* h_orig = nullptr;
+          static void* h_il2cpp = nullptr;
+          static bool g_ready = false;
+
+          static bool g_reshade_open = false;
+          static bool g_summary_open = false;
+          static bool g_slowmo = false;
+          static bool g_fov105 = true;
+          static bool g_show_fps_seed = false;
+
+          static float g_cur_x = 640.0f, g_cur_y = 360.0f;
+          static float g_time = 0.0f;
+          static double g_run_sec = 0.0;
+          static double g_last_ts = 0.0;
+          static int g_fps = 60, g_frames = 0;
+          static double g_fps_ts = 0.0;
+
+          static int g_exit_idx = 0;
+          static int g_diff_idx = 3;
+          static int g_seed_val = 8283;
+          static bool sum_granny = true, sum_grandpa = true, sum_slendrina = false, sum_extras = false;
+
+          // 10 эффектов ReShade
+          static bool fx_hollow = true;
+          static bool fx_bloom = false;
+          static bool fx_bubbles = true;
+          static bool fx_shotgun = false;
+          static bool fx_dust = false;
+          static bool fx_flare = true;
+          static bool fx_streaks = false;
+          static bool fx_sunglare = false;
+          static bool fx_prism = false;
+          static bool fx_fireflies = false;
+
+          struct Vec3 { float x, y, z; };
+          struct Il2CppString;
+          struct Il2CppArray { void* klass; void* monitor; void* bounds; uintptr_t max_length; void* vector[1]; };
+
+          typedef void* (*t_dom_get)();
+          typedef void* (*t_thr_att)(void*);
+          typedef void* (*t_res_ic)(const char*);
+          typedef Il2CppString* (*t_str_new)(const char*);
+          typedef void* (*t_type_get)(Il2CppString*);
+          typedef Il2CppArray* (*t_find_objs)(void*, bool);
+          typedef void* (*t_cam_main)();
+          typedef void (*t_cam_fov)(void*, float);
+          typedef void (*t_time_scale)(float);
+          typedef void (*t_load_scene)(int);
+          typedef int (*t_get_scene_cnt)();
+          typedef bool (*t_key_int)(int);
+          typedef bool (*t_mouse_btn)(int);
+          typedef float (*t_get_axis)(Il2CppString*);
+          typedef void (*t_mouse_pos)(Vec3*);
+          typedef float (*t_sl_get_max)(void*);
+          typedef void (*t_sl_set_max)(void*, float);
+
+          static t_cam_main fn_cam = nullptr;
+          static t_cam_fov fn_fov = nullptr;
+          static t_time_scale fn_tscale = nullptr;
+          static t_load_scene fn_load_scene = nullptr;
+          static t_get_scene_cnt fn_scene_cnt = nullptr;
+          static t_key_int fn_key = nullptr;
+          static t_key_int fn_keydown = nullptr;
+          static t_mouse_btn fn_mbtn = nullptr;
+          static t_mouse_btn fn_mbtndown = nullptr;
+          static t_get_axis fn_axis = nullptr;
+          static t_mouse_pos fn_mpos = nullptr;
+          static Il2CppString* s_mx = nullptr;
+          static Il2CppString* s_my = nullptr;
+          static double NowSec() {
+              struct timespec ts;
+              clock_gettime(CLOCK_MONOTONIC, &ts);
+              return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
+          }
+
+          static void LoadOrig() {
+              if (!h_orig) h_orig = dlopen("libmain_orig.so", RTLD_NOW | RTLD_GLOBAL);
+          }
+
+          extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* r) {
+              LoadOrig();
+              if (h_orig) {
+                  auto f = (jint(*)(JavaVM*, void*))dlsym(h_orig, "JNI_OnLoad");
+                  if (f) return f(vm, r);
+              }
+              return JNI_VERSION_1_6;
+          }
+
+          extern "C" void android_main(void* s) {
+              LoadOrig();
+              if (h_orig) {
+                  auto f = (void(*)(void*))dlsym(h_orig, "android_main");
+                  if (f) f(s);
+              }
+          }
+
+          static GLuint g_prog = 0;
+          static GLint g_col = -1;
+
+          static void InitGL() {
+              if (g_prog) return;
+              const char* vs = "#version 300 es\nlayout(location=0) in vec2 p; void main(){ gl_Position = vec4(p,0.0,1.0); }";
+              const char* fs = "#version 300 es\nprecision mediump float; uniform vec4 c; out vec4 o; void main(){ o = c; }";
+              GLuint v = glCreateShader(GL_VERTEX_SHADER);
+              glShaderSource(v, 1, &vs, nullptr); glCompileShader(v);
+              GLuint f = glCreateShader(GL_FRAGMENT_SHADER);
+              glShaderSource(f, 1, &fs, nullptr); glCompileShader(f);
+              g_prog = glCreateProgram();
+              glAttachShader(g_prog, v); glAttachShader(g_prog, f); glLinkProgram(g_prog);
+              g_col = glGetUniformLocation(g_prog, "c");
+          }
+
+          static void Rect(float x, float y, float w, float h, float sw, float sh, float r, float g, float b, float a) {
+              InitGL();
+              float x1 = (x / sw) * 2.0f - 1.0f, y1 = 1.0f - (y / sh) * 2.0f;
+              float x2 = ((x + w) / sw) * 2.0f - 1.0f, y2 = 1.0f - ((y + h) / sh) * 2.0f;
+              float v[] = { x1, y1, x2, y1, x1, y2, x2, y2 };
+              glUseProgram(g_prog);
+              glUniform4f(g_col, r, g, b, a);
+              glEnableVertexAttribArray(0);
+              glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, v);
+              glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+              glDisableVertexAttribArray(0);
+          }
+
+          static void RectBorder(float x, float y, float w, float h, float t, float sw, float sh, float r, float g, float b, float a) {
+              Rect(x, y, w, t, sw, sh, r, g, b, a);
+              Rect(x, y + h - t, w, t, sw, sh, r, g, b, a);
+              Rect(x, y, t, h, sw, sh, r, g, b, a);
+              Rect(x + w - t, y, t, h, sw, sh, r, g, b, a);
+          }
+
+          static void GlowCircle(float cx, float cy, float rad, float sw, float sh, float r, float g, float b, float a) {
+              InitGL();
+              const int segs = 20;
+              float v[(segs + 2) * 2];
+              v[0] = (cx / sw) * 2.0f - 1.0f;
+              v[1] = 1.0f - (cy / sh) * 2.0f;
+              for (int i = 0; i <= segs; i++) {
+                  float ang = (float)i / (float)segs * 6.283185f;
+                  float px = cx + cosf(ang) * rad;
+                  float py = cy + sinf(ang) * rad;
+                  v[(i + 1) * 2] = (px / sw) * 2.0f - 1.0f;
+                  v[(i + 1) * 2 + 1] = 1.0f - (py / sh) * 2.0f;
+              }
+              glUseProgram(g_prog);
+              glUniform4f(g_col, r, g, b, a);
+              glEnableVertexAttribArray(0);
+              glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, v);
+              glDrawArrays(GL_TRIANGLE_FAN, 0, segs + 2);
+              glDisableVertexAttribArray(0);
+          }
+
+          static void DrawGlyph(char ch, float x, float y, float sc, float sw, float sh, float r, float g, float b) {
+              const uint8_t* g5 = nullptr;
+              static const uint8_t font[][7] = {
+                  {14,17,17,31,17,17,17}, {30,17,17,30,17,17,30}, {14,17,16,16,16,17,14}, {28,18,17,17,17,18,28},
+                  {31,16,16,30,16,16,31}, {31,16,16,30,16,16,16}, {14,17,16,23,17,17,15}, {17,17,17,31,17,17,17},
+                  {14,4,4,4,4,4,14},      {7,2,2,2,2,18,12},      {17,18,20,24,20,18,17}, {16,16,16,16,16,16,31},
+                  {17,27,21,21,17,17,17}, {17,25,21,19,17,17,17}, {14,17,17,17,17,17,14}, {30,17,17,30,16,16,16},
+                  {14,17,17,17,21,18,13}, {30,17,17,30,20,18,17}, {15,16,16,14,1,1,30},   {31,4,4,4,4,4,4},
+                  {17,17,17,17,17,17,14}, {17,17,17,17,17,10,4},  {17,17,17,21,21,27,17}, {17,17,10,4,10,17,17},
+                  {17,17,10,4,4,4,4},     {31,1,2,4,8,16,31},     {14,17,19,21,25,17,14}, {4,12,4,4,4,4,14},
+                  {14,17,1,6,8,16,31},    {30,1,1,14,1,1,30},     {2,6,10,18,31,2,2},     {31,16,30,1,1,17,14},
+                  {14,16,30,17,17,17,14}, {31,1,2,4,8,8,8},       {14,17,17,14,17,17,14}, {14,17,17,15,1,1,14},
+                  {0,0,10,21,0,0,0},      {0,4,0,0,0,4,0},        {0,0,0,0,0,12,12},      {0,0,0,14,0,0,0},
+                  {0,4,4,31,4,4,0}
+              };
+              if (ch >= 'A' && ch <= 'Z') g5 = font[ch - 'A'];
+              else if (ch >= 'a' && ch <= 'z') g5 = font[ch - 'a'];
+              else if (ch >= '0' && ch <= '9') g5 = font[26 + (ch - '0')];
+              else if (ch == '~') g5 = font[36];
+              else if (ch == ':') g5 = font[37];
+              else if (ch == '.') g5 = font[38];
+              else if (ch == '-') g5 = font[39];
+              else if (ch == '+') g5 = font[40];
+              if (!g5) return;
+              for (int row = 0; row < 7; row++)
+                  for (int col = 0; col < 5; col++)
+                      if (g5[row] & (1 << (4 - col)))
+                          Rect(x + col * sc, y + row * sc, sc, sc, sw, sh, r, g, b, 1.0f);
+          }
+
+          static void DrawText(const char* txt, float x, float y, float sc, float sw, float sh, float r, float g, float b) {
+              float cx = x;
+              for (int i = 0; txt[i]; i++) {
+                  if (txt[i] != ' ') DrawGlyph(txt[i], cx, y, sc, sw, sh, r, g, b);
+                  cx += 6.0f * sc;
+              }
+          }
+
+          static void KeyCap(float x, float y, float w, float h, const char* lbl, int kc, float sw, float sh) {
+              bool on = (fn_key && kc > 0) ? fn_key(kc) : false;
+              Rect(x, y, w, h, sw, sh, on ? 0.95f : 0.09f, on ? 0.95f : 0.09f, on ? 0.95f : 0.10f, on ? 0.92f : 0.72f);
+              float sc = 1.85f, tw = strlen(lbl) * 6.0f * sc;
+              DrawText(lbl, x + (w - tw) * 0.5f, y + (h - 7.0f * sc) * 0.5f, sc, sw, sh, on ? 0.05f : 1.0f, on ? 0.05f : 1.0f, on ? 0.05f : 1.0f);
+          }
+
+          static void MouseCap(float x, float y, float w, float h, int btn, float sw, float sh) {
+              bool on = (fn_mbtn && btn >= 0) ? fn_mbtn(btn) : false;
+              Rect(x, y, w, h, sw, sh, on ? 0.95f : 0.16f, on ? 0.95f : 0.17f, on ? 0.95f : 0.20f, on ? 0.95f : 0.88f);
+              RectBorder(x, y, w, h, 1.8f, sw, sh, on ? 1.0f : 0.65f, on ? 1.0f : 0.70f, on ? 1.0f : 0.78f, 0.92f);
+          }
+
+          static bool ClickIn(float mx, float my, float x, float y, float w, float h) {
+              return (mx >= x && mx <= x + w && my >= y && my <= y + h);
+          }
+
+          static void DrawCursor(float x, float y, float sw, float sh) {
+              Rect(x, y, 4.0f, 18.0f, sw, sh, 1.0f, 1.0f, 1.0f, 1.0f);
+              Rect(x, y, 14.0f, 4.0f, sw, sh, 1.0f, 1.0f, 1.0f, 1.0f);
+              Rect(x + 4.0f, y + 4.0f, 8.0f, 8.0f, sw, sh, 0.95f, 0.80f, 0.15f, 1.0f);
+          }
+
+                      int col = i / 5, row = i % 5;
+                      float bx = wx + 20.0f + col * 325.0f;
+                      float by = wy + 55.0f + row * 46.0f;
+                      bool active = *vals[i];
+                      Rect(bx, by, 310.0f, 38.0f, sw, sh, active ? 0.22f : 0.11f, active ? 0.36f : 0.11f, active ? 0.25f : 0.13f, 0.92f);
+                      char line[48];
+                      snprintf(line, sizeof(line), "%s: %s", names[i], active ? "ON" : "OFF");
+                      DrawText(line, bx + 14.0f, by + 11.0f, 1.95f, sw, sh, 1.0f, 1.0f, 1.0f);
+                      if (click && ClickIn(cx, cy, bx, by, 310.0f, 38.0f)) *vals[i] = !(*vals[i]);
+                  }
+
+                  float by_bot = wy + 295.0f;
+                  Rect(wx + 20.0f, by_bot, 200.0f, 38.0f, sw, sh, g_fov105 ? 0.25f : 0.12f, g_fov105 ? 0.35f : 0.12f, 0.15f, 0.92f);
+                  DrawText(g_fov105 ? "FOV 105: ON" : "FOV 105: OFF", wx + 34.0f, by_bot + 11.0f, 1.95f, sw, sh, 1.0f, 1.0f, 1.0f);
+                  if (click && ClickIn(cx, cy, wx + 20.0f, by_bot, 200.0f, 38.0f)) g_fov105 = !g_fov105;
+
+                  Rect(wx + 235.0f, by_bot, 210.0f, 38.0f, sw, sh, g_show_fps_seed ? 0.25f : 0.12f, g_show_fps_seed ? 0.35f : 0.12f, 0.15f, 0.92f);
+                  DrawText(g_show_fps_seed ? "FPS+SEED: ON" : "FPS+SEED: OFF", wx + 248.0f, by_bot + 11.0f, 1.95f, sw, sh, 1.0f, 1.0f, 1.0f);
+                  if (click && ClickIn(cx, cy, wx + 235.0f, by_bot, 210.0f, 38.0f)) g_show_fps_seed = !g_show_fps_seed;
+
+                  Rect(wx + 460.0f, by_bot, 195.0f, 38.0f, sw, sh, 0.35f, 0.12f, 0.12f, 0.92f);
+                  DrawText("SUMMARY (0)", wx + 478.0f, by_bot + 11.0f, 1.95f, sw, sh, 1.0f, 1.0f, 1.0f);
+                  if (click && ClickIn(cx, cy, wx + 460.0f, by_bot, 195.0f, 38.0f)) { g_summary_open = !g_summary_open; g_reshade_open = false; }
+
+                  float by_bot2 = wy + 344.0f;
+                  const char* exits[3] = { "DOOR", "CAR", "SEWER" };
+                  const char* diffs[4] = { "EASY", "NORMAL", "HARD", "EXTREME" };
+                  char eb[32], db[32];
+                  snprintf(eb, sizeof(eb), "EXIT: %s", exits[g_exit_idx % 3]);
+                  snprintf(db, sizeof(db), "DIFF: %s", diffs[g_diff_idx % 4]);
+                  Rect(wx + 20.0f, by_bot2, 200.0f, 38.0f, sw, sh, 0.14f, 0.14f, 0.18f, 0.92f);
+                  DrawText(eb, wx + 34.0f, by_bot2 + 11.0f, 1.95f, sw, sh, 1.0f, 1.0f, 1.0f);
+                  if (click && ClickIn(cx, cy, wx + 20.0f, by_bot2, 200.0f, 38.0f)) g_exit_idx++;
+
+                  Rect(wx + 235.0f, by_bot2, 210.0f, 38.0f, sw, sh, 0.14f, 0.14f, 0.18f, 0.92f);
+                  DrawText(db, wx + 248.0f, by_bot2 + 11.0f, 1.95f, sw, sh, 1.0f, 1.0f, 1.0f);
+                  if (click && ClickIn(cx, cy, wx + 235.0f, by_bot2, 210.0f, 38.0f)) g_diff_idx++;
+
+                  Rect(wx + 460.0f, by_bot2, 195.0f, 38.0f, sw, sh, 0.14f, 0.14f, 0.18f, 0.92f);
+                  DrawText("SLENDRINA", wx + 485.0f, by_bot2 + 11.0f, 1.95f, sw, sh, 1.0f, 1.0f, 1.0f);
+                  if (click && ClickIn(cx, cy, wx + 460.0f, by_bot2, 195.0f, 38.0f)) sum_slendrina = !sum_slendrina;
+
+                  DrawCursor(cx, cy, sw, sh);
+              }
+
+              glBindVertexArray(prev_vao);
+              glBindBuffer(GL_ARRAY_BUFFER, prev_abuf);
+              glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, prev_ebuf);
+              glUseProgram(prev_prog);
+              if (!prev_blend) glDisable(GL_BLEND);
+              if (prev_depth) glEnable(GL_DEPTH_TEST);
+              if (prev_cull) glEnable(GL_CULL_FACE);
+          }
+
+          typedef EGLBoolean (*t_eglSwapBuffers)(EGLDisplay, EGLSurface);
+          static t_eglSwapBuffers orig_eglSwapBuffers = nullptr;
+
+          static void ExpandFovSlider() {
+              if (!h_il2cpp || !g_fov105) return;
+              auto ric = (t_res_ic)dlsym(h_il2cpp, "il2cpp_resolve_icall");
+              auto str_new = (t_str_new)dlsym(h_il2cpp, "il2cpp_string_new");
+              if (!ric || !str_new) return;
+              auto fn_type = (t_type_get)ric("System.Type::GetType(System.String)");
+              auto fn_find_all = (t_find_objs)ric("UnityEngine.Object::FindObjectsOfType(System.Type,System.Boolean)");
+              void* t_slider = fn_type ? fn_type(str_new("UnityEngine.UI.Slider, UnityEngine.UI")) : nullptr;
+              auto fn_get_max = (t_sl_get_max)ric("UnityEngine.UI.Slider::get_maxValue()");
+              auto fn_set_max = (t_sl_set_max)ric("UnityEngine.UI.Slider::set_maxValue(System.Single)");
+              if (t_slider && fn_find_all && fn_get_max && fn_set_max) {
+                  Il2CppArray* sliders = fn_find_all(t_slider, false);
+                  if (sliders) {
+                      for (uintptr_t i = 0; i < sliders->max_length; i++) {
+                          void* sl = sliders->vector[i];
+                          if (sl && fabsf(fn_get_max(sl) - 95.0f) < 0.5f) fn_set_max(sl, 105.0f);
+                      }
+                  }
+              }
+          }
+
+          static EGLBoolean my_eglSwapBuffers(EGLDisplay dpy, EGLSurface surf) {
+              EGLint w = 0, h = 0;
+              eglQuerySurface(dpy, surf, EGL_WIDTH, &w);
+              eglQuerySurface(dpy, surf, EGL_HEIGHT, &h);
+
+              double now = NowSec();
+              if (g_last_ts == 0.0) { g_last_ts = now; g_fps_ts = now; }
+              double dt = now - g_last_ts;
+              g_last_ts = now;
+              if (!g_summary_open && dt > 0.0 && dt < 0.5) g_run_sec += dt * (g_slowmo ? 0.3 : 1.0);
+              g_frames++;
+              if (now - g_fps_ts >= 0.5) { g_fps = (int)(g_frames / (now - g_fps_ts)); g_frames = 0; g_fps_ts = now; }
+
+              if (!g_ready) {
+                  h_il2cpp = dlopen("libil2cpp.so", RTLD_NOLOAD);
+                  if (h_il2cpp) {
+                      auto dget = (t_dom_get)dlsym(h_il2cpp, "il2cpp_domain_get");
+                      auto tatt = (t_thr_att)dlsym(h_il2cpp, "il2cpp_thread_attach");
+                      auto ric = (t_res_ic)dlsym(h_il2cpp, "il2cpp_resolve_icall");
+                      if (dget && tatt && ric) {
+                          void* d = dget();
+                          if (d) tatt(d);
+                          fn_cam = (t_cam_main)ric("UnityEngine.Camera::get_main()");
+                          fn_fov = (t_cam_fov)ric("UnityEngine.Camera::set_fieldOfView(System.Single)");
+                          fn_tscale = (t_time_scale)ric("UnityEngine.Time::set_timeScale(System.Single)");
+                          fn_load_scene = (t_load_scene)ric("UnityEngine.SceneManagement.SceneManager::LoadScene(System.Int32)");
+                          fn_scene_cnt = (t_get_scene_cnt)ric("UnityEngine.SceneManagement.SceneManager::get_sceneCountInBuildSettings()");
+                          fn_key = (t_key_int)ric("UnityEngine.Input::GetKeyInt(UnityEngine.KeyCode)");
+                          fn_keydown = (t_key_int)ric("UnityEngine.Input::GetKeyDownInt(UnityEngine.KeyCode)");
+                          fn_mbtn = (t_mouse_btn)ric("UnityEngine.Input::GetMouseButton(System.Int32)");
+                          fn_mbtndown = (t_mouse_btn)ric("UnityEngine.Input::GetMouseButtonDown(System.Int32)");
+                          fn_axis = (t_get_axis)ric("UnityEngine.Input::GetAxis(System.String)");
+                          fn_mpos = (t_mouse_pos)ric("UnityEngine.Input::get_mousePosition_Injected(UnityEngine.Vector3&)");
+                          auto str_new = (t_str_new)dlsym(h_il2cpp, "il2cpp_string_new");
+                          if (str_new) { s_mx = str_new("Mouse X"); s_my = str_new("Mouse Y"); }
+                          g_ready = true;
+                      }
+                  }
+              }
+
+              if (g_ready) {
+                  if (fn_keydown) {
+                      if (fn_keydown(9)) { g_reshade_open = !g_reshade_open; if (g_reshade_open) g_summary_open = false; }
+                      if (fn_keydown(48)) { g_summary_open = !g_summary_open; if (g_summary_open) g_reshade_open = false; }
+                      if (fn_keydown(55)) { g_slowmo = !g_slowmo; if (fn_tscale) fn_tscale(g_slowmo ? 0.3f : 1.0f); }
+                      if (fn_keydown(118)) {
+                          g_slowmo = false;
+                          g_summary_open = false;
+                          g_run_sec = 0.0;
+                          if (fn_tscale) fn_tscale(1.0f);
+                          if (fn_load_scene) fn_load_scene(1);
+                      }
+                  }
+                  if (g_reshade_open && fn_mpos && w > 0 && h > 0) {
+                      Vec3 mp = {0, 0, 0};
+                      fn_mpos(&mp);
+                      if (mp.x > 1.0f || mp.y > 1.0f) { g_cur_x = mp.x; g_cur_y = (float)h - mp.y; }
+                      else if (fn_axis && s_mx && s_my) {
+                          g_cur_x += fn_axis(s_mx) * 12.0f;
+                          g_cur_y -= fn_axis(s_my) * 12.0f;
+                          if (g_cur_x < 0) g_cur_x = 0; if (g_cur_x > w) g_cur_x = (float)w;
+                          if (g_cur_y < 0) g_cur_y = 0; if (g_cur_y > h) g_cur_y = (float)h;
+                      }
+                  }
+                  if (g_fov105) {
+                      ExpandFovSlider();
+                      if (fn_cam && fn_fov) {
+                          void* c = fn_cam();
+                          if (c) fn_fov(c, 105.0f);
+                      }
+                  }
+              }
+
+              if (w > 0 && h > 0) RenderHUD((float)w, (float)h);
+              return orig_eglSwapBuffers ? orig_eglSwapBuffers(dpy, surf) : EGL_TRUE;
+          }
+
+          static void HookGot() {
+              dl_iterate_phdr([](struct dl_phdr_info* info, size_t, void*) -> int {
+                  if (!info->dlpi_name || !strstr(info->dlpi_name, "libunity.so")) return 0;
+                  const Elf64_Dyn* dyn = nullptr;
+                  for (int i = 0; i < info->dlpi_phnum; i++) if (info->dlpi_phdr[i].p_type == PT_DYNAMIC) dyn = (const Elf64_Dyn*)(info->dlpi_addr + info->dlpi_phdr[i].p_vaddr);
+                  if (!dyn) return 0;
+                  const Elf64_Sym* symtab = nullptr; const char* strtab = nullptr; const Elf64_Rela* jmprel = nullptr; size_t pltrelsz = 0;
+                  for (; dyn->d_tag != DT_NULL; dyn++) {
+                      if (dyn->d_tag == DT_SYMTAB) symtab = (const Elf64_Sym*)(info->dlpi_addr + dyn->d_un.d_ptr);
+                      else if (dyn->d_tag == DT_STRTAB) strtab = (const char*)(info->dlpi_addr + dyn->d_un.d_ptr);
+                      else if (dyn->d_tag == DT_JMPREL) jmprel = (const Elf64_Rela*)(info->dlpi_addr + dyn->d_un.d_ptr);
+                      else if (dyn->d_tag == DT_PLTRELSZ) pltrelsz = dyn->d_un.d_val;
+                  }
+                  if (!symtab || !strtab || !jmprel) return 0;
+                  for (size_t i = 0; i < pltrelsz / sizeof(Elf64_Rela); i++) {
+                      const char* name = strtab + symtab[ELF64_R_SYM(jmprel[i].r_info)].st_name;
+                      if (strcmp(name, "eglSwapBuffers") == 0) {
+                          void** got = (void**)(info->dlpi_addr + jmprel[i].r_offset);
+                          mprotect((void*)((uintptr_t)got & ~4095UL), 4096, PROT_READ | PROT_WRITE);
+                          orig_eglSwapBuffers = (t_eglSwapBuffers)(*got); *got = (void*)my_eglSwapBuffers;
+                      }
+                  }
+                  return 1;
+              }, nullptr);
+          }
+
+          static void* InitThread(void*) {
+              while (!dlopen("libunity.so", RTLD_NOLOAD)) usleep(50000);
+              usleep(200000);
+              HookGot();
+              return nullptr;
+          }
+
+          __attribute__((constructor))
+          static void OnLoad() { pthread_t t; pthread_create(&t, nullptr, InitThread, nullptr); }
+          EOF
+
+      - name: Compile Proxy libmain.so
+        run: |
+          NDK_CLANG=$(find /usr/local/lib/android/sdk/ndk -name "aarch64-linux-android24-clang++" | head -n 1)
+          $NDK_CLANG -shared -fPIC -O2 -std=c++17 -static-libstdc++ mod.cpp -o libmain.so -llog -lEGL -lGLESv3 -ldl
+
+      - name: Repack & Sign APK
+        run: |
+          mkdir -p apk_work
+          unzip -q base.apk -d apk_work
+          cp orig_lib/lib/arm64-v8a/libmain.so apk_work/lib/arm64-v8a/libmain_orig.so
+          cp libmain.so apk_work/lib/arm64-v8a/libmain.so
+          rm -rf apk_work/META-INF
+          cd apk_work && zip -0 -qr ../unsigned.apk . && cd ..
+          U1="https://github.com"
+          wget -q "${U1}/patrickfav/uber-apk-signer/releases/download/v1.3.0/uber-apk-signer-1.3.0.jar"
+          java -jar uber-apk-signer-1.3.0.jar -a unsigned.apk -o signed_apk
+
+      - name: Upload Ready APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: GMM-Legacy-Pro-Speedrun-APK
+          path: signed_apk/*.apk
