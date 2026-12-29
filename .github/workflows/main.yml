@@ -510,7 +510,7 @@ jobs:
           cp orig_lib/lib/arm64-v8a/libmain.so apk_work/lib/arm64-v8a/libmain_orig.so
           cp libmain.so apk_work/lib/arm64-v8a/libmain.so
           rm -rf apk_work/META-INF
-          cd apk_work && zip -qr ../unsigned.apk . && cd ..
+          cd apk_work && zip -0 -qr ../unsigned.apk . && cd ..
 
                    U1="https://github.com"
           wget -q "${U1}/patrickfav/uber-apk-signer/releases/download/v1.3.0/uber-apk-signer-1.3.0.jar"
