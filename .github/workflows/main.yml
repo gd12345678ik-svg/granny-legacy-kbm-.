@@ -33,7 +33,6 @@ jobs:
           mkdir -p mod_src/deps
           GH="https://github.com"
           git clone --depth 1 "$GH/ocornut/imgui.git" mod_src/deps/imgui
-          git clone --depth 1 "$GH/jmpews/Dobby.git" mod_src/deps/Dobby
 
       - name: Download Base APK
         run: |
@@ -46,15 +45,9 @@ jobs:
           project("main")
           set(CMAKE_CXX_STANDARD 17)
 
-          set(DOBBY_GENERATE_SHARED OFF CACHE BOOL "" FORCE)
-          set(DOBBY_BUILD_EXAMPLE OFF CACHE BOOL "" FORCE)
-          set(DOBBY_BUILD_TEST OFF CACHE BOOL "" FORCE)
-          add_subdirectory(deps/Dobby)
-
           include_directories(
               deps/imgui
               deps/imgui/backends
-              deps/Dobby/include
           )
 
           file(GLOB IMGUI_SOURCES
@@ -63,7 +56,7 @@ jobs:
           )
 
           add_library(main SHARED main.cpp ${IMGUI_SOURCES})
-          target_link_libraries(main dobby log android EGL GLESv3 dl)
+          target_link_libraries(main log android EGL GLESv3 dl)
           EOF
 
       - name: Generate main.cpp
@@ -71,6 +64,7 @@ jobs:
           cat << 'EOF' > mod_src/main.cpp
           #include <jni.h>
           #include <dlfcn.h>
+          #include <sys/mman.h>
           #include <EGL/egl.h>
           #include <GLES3/gl3.h>
           #include <android/input.h>
@@ -79,13 +73,35 @@ jobs:
           #include <pthread.h>
           #include <unistd.h>
           #include <cstring>
-          #include <cstdio>
+          #include <cstdint>
 
-          #include "dobby.h"
           #include "imgui.h"
           #include "imgui_impl_opengl3.h"
 
           #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "GrannyPro", __VA_ARGS__)
+
+          // Lightweight ARM64 Inline Hook (No external Dobby needed)
+          void InlineHook64(void* target, void* hook, void** orig) {
+              if (!target || !hook) return;
+              uintptr_t addr = reinterpret_cast<uintptr_t>(target);
+              uintptr_t page = addr & ~(sysconf(_SC_PAGESIZE) - 1);
+              
+              void* tramp = mmap(nullptr, 64, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+              memcpy(tramp, target, 16);
+              uint32_t* tcode = reinterpret_cast<uint32_t*>(reinterpret_cast<uintptr_t>(tramp) + 16);
+              tcode[0] = 0x58000050; // LDR X16, #8
+              tcode[1] = 0xD61F0200; // BR X16
+              *reinterpret_cast<uintptr_t*>(&tcode[2]) = addr + 16;
+              __builtin___clear_cache((char*)tramp, (char*)tramp + 32);
+              if (orig) *orig = tramp;
+
+              mprotect(reinterpret_cast<void*>(page), sysconf(_SC_PAGESIZE) * 2, PROT_READ | PROT_WRITE | PROT_EXEC);
+              uint32_t* code = reinterpret_cast<uint32_t*>(target);
+              code[0] = 0x58000050; // LDR X16, #8
+              code[1] = 0xD61F0200; // BR X16
+              *reinterpret_cast<uintptr_t*>(&code[2]) = reinterpret_cast<uintptr_t>(hook);
+              __builtin___clear_cache((char*)target, (char*)target + 16);
+          }
 
           static bool g_Initialized = false;
           static bool g_ShowReShade = false;
@@ -129,17 +145,13 @@ jobs:
           void TriggerRestartMatch() {
               if (Unity_GetBuildIndex && Unity_LoadScene) {
                   int buildIndex = Unity_GetBuildIndex();
-                  if (buildIndex > 0) {
-                      Unity_LoadScene(buildIndex);
-                  }
+                  if (buildIndex > 0) Unity_LoadScene(buildIndex);
               }
           }
 
           void ToggleSlowMo() {
               g_SlowMo = !g_SlowMo;
-              if (Unity_SetTimeScale) {
-                  Unity_SetTimeScale(g_SlowMo ? 0.2f : 1.0f);
-              }
+              if (Unity_SetTimeScale) Unity_SetTimeScale(g_SlowMo ? 0.2f : 1.0f);
           }
 
           void (*orig_Camera_FovSave_Update)(void* instance) = nullptr;
@@ -292,13 +304,13 @@ jobs:
               void* eglHandle = dlopen("libEGL.so", RTLD_NOW);
               if (eglHandle) {
                   void* swapAddr = dlsym(eglHandle, "eglSwapBuffers");
-                  if (swapAddr) DobbyHook(swapAddr, (void*)hook_eglSwapBuffers, (void**)&orig_eglSwapBuffers);
+                  if (swapAddr) InlineHook64(swapAddr, (void*)hook_eglSwapBuffers, (void**)&orig_eglSwapBuffers);
               }
 
               void* androidHandle = dlopen("libandroid.so", RTLD_NOW);
               if (androidHandle) {
                   void* inputAddr = dlsym(androidHandle, "AInputQueue_getEvent");
-                  if (inputAddr) DobbyHook(inputAddr, (void*)hook_AInputQueue_getEvent, (void**)&orig_AInputQueue_getEvent);
+                  if (inputAddr) InlineHook64(inputAddr, (void*)hook_AInputQueue_getEvent, (void**)&orig_AInputQueue_getEvent);
               }
 
               void* il2cppHandle = nullptr;
@@ -316,7 +328,7 @@ jobs:
 
               void* fovUpdateSym = dlsym(il2cppHandle, "Camera_FovSave_Update");
               if (fovUpdateSym) {
-                  DobbyHook(fovUpdateSym, (void*)hook_Camera_FovSave_Update, (void**)&orig_Camera_FovSave_Update);
+                  InlineHook64(fovUpdateSym, (void*)hook_Camera_FovSave_Update, (void**)&orig_Camera_FovSave_Update);
               }
               return nullptr;
           }
