@@ -549,3 +549,9 @@ jobs:
         with:
           name: GrannyLegacyKBM-Full-APK
           path: signed_apk/*.apk
+
+      - name: Upload Found Methods
+        uses: actions/upload-artifact@v4
+        with:
+          name: GrannyLegacy-Methods
+          path: dump_out/found_methods.txt
