@@ -11,7 +11,7 @@ jobs:
       - name: Install Tools
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq p7zip-full wget
+          sudo apt-get install -y -qq p7zip-full curl jq
 
       - name: Dump IL2CPP Classes
         run: |
@@ -20,9 +20,11 @@ jobs:
           7z x -y base.apk -odump_in > /dev/null
           SO=$(find dump_in -name "libil2cpp.so" | head -n 1)
           META=$(find dump_in -name "global-metadata.dat" | head -n 1)
-          U1="https://github.com"
-          wget -q "${U1}/Perfare/Il2CppDumper/releases/download/v6.7.46/Il2CppDumper-net6-linux-v6.7.46.zip"
-          7z x -y Il2CppDumper-net6-linux-v6.7.46.zip -odumper > /dev/null
-          chmod +x dumper/Il2CppDumper
-          DOTNET_ROLL_FORWARD=Major ./dumper/Il2CppDumper "$SO" "$META" dump_out
+          API="https://github.com"
+          URL=$(curl -s "$API" | jq -r '.assets[] | select(.name | test("linux"; "i")) | .browser_download_url' | head -n 1)
+          curl -sL "$URL" -o dumper.zip
+          7z x -y dumper.zip -odumper > /dev/null
+          BIN=$(find dumper -type f -name "Il2CppDumper*" | head -n 1)
+          chmod +x "$BIN"
+          DOTNET_ROLL_FORWARD=Major "$BIN" "$SO" "$META" dump_out
           grep -B 10 -A 10 -E "BeginEscape|ApplySeed|ApplyPreset|BGRestart|CamFov" dump_out/dump.cs | head -n 110
