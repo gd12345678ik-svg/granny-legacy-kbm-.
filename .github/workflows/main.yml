@@ -511,7 +511,10 @@ jobs:
           cp libmain.so apk_work/lib/arm64-v8a/libmain.so
           rm -rf apk_work/META-INF
           cd apk_work && zip -qr ../unsigned.apk . && cd ..
-          wget -q https://github.com
+
+                   U1="https://github.com"
+          wget -q "${U1}/patrickfav/uber-apk-signer/releases/download/v1.3.0/uber-apk-signer-1.3.0.jar"
+
           java -jar uber-apk-signer-1.3.0.jar -a unsigned.apk -o signed_apk
 
       - name: Upload Ready APK
