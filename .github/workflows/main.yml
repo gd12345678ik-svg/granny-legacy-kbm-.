@@ -1,17 +1,24 @@
-name: Build Granny Legacy KBM
-on: [push, workflow_dispatch]
+name: Build Full Native Granny Legacy KBM APK
+
+on:
+  push:
+  workflow_dispatch:
+
 jobs:
-  build:
+  build-full-apk:
     runs-on: ubuntu-latest
     steps:
-      - name: Prepare APK and NDK
+      - name: Install Tools
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq zip unzip
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq zip unzip wget default-jdk
+
+      - name: Download Base APK & Write Full C++ Mod
+        run: |
           pip install -q gdown
           gdown 1Fieh976vrApGH2xCjPYqIOaNApz4p5oD -O base.apk
-          unzip -q base.apk "lib/arm64-v8a/libmain.so" -d orig
-          mkdir -p patch/lib/arm64-v8a
-          cp orig/lib/arm64-v8a/libmain.so patch/lib/arm64-v8a/libmain_orig.so
+          unzip -q base.apk "lib/arm64-v8a/libmain.so" -d orig_lib
+
           cat << 'EOF' > mod.cpp
           #include <jni.h>
           #include <dlfcn.h>
@@ -20,73 +27,495 @@ jobs:
           #include <cstring>
           #include <cstdio>
           #include <cmath>
+          #include <cstdint>
           #include <link.h>
           #include <elf.h>
           #include <sys/mman.h>
           #include <EGL/egl.h>
           #include <GLES3/gl3.h>
 
-          static void *h_orig = nullptr, *h_il2cpp = nullptr;
-          static bool g_ready = false, g_pause = false, g_controls = false, g_reshade = false;
-          static float g_sens = 2.5f, g_fov = 105.0f, g_rx = 0.0f, g_ry = 0.0f;
-          static bool fx_bright = true, fx_glow = true;
-          static int b_take = 0, b_fire = 1, k_drop = 32, k_sit = 101, k_hide = 114, k_up = 98, k_reset = 118;
-          static int rebind_slot = -1;
-          static void* (*fn_cam)() = nullptr;
-          static void (*fn_fov)(void*, float) = nullptr;
-          static void* (*fn_find)(void*) = nullptr;
-          static void (*fn_active)(void*, bool) = nullptr;
-          static void (*fn_ambient)(float) = nullptr;
-          static void (*fn_reflect)(float) = nullptr;
-          static void HideObj(const char* name) {
-              if (!fn_find || !fn_active || !new_str) return;
-              void* go = fn_find(new_str(name));
-              if (go) fn_active(go, false);
+          static void* h_orig = nullptr;
+          static void* h_il2cpp = nullptr;
+          static bool g_ready = false;
+
+          static float g_sens = 2.5f;
+          static float g_vol = 1.0f;
+          static float g_fov = 105.0f;
+          static bool g_timer_on = false;
+          static float g_timer_sec = 0.0f;
+          static bool g_pause_open = false;
+          static bool g_main_settings_open = false;
+          static bool g_controls_open = false;
+          static bool g_reshade_open = false;
+          static bool g_hollow_bright = true;
+          static bool g_magic_bloom = false;
+          static bool g_shotgun_glow = true;
+
+          static float g_rot_x = 0.0f, g_rot_y = 0.0f;
+          static bool g_crouching = false;
+
+          static int k_fwd = 119, k_back = 115, k_left = 97, k_right = 100;
+          static int k_crouch = 101, k_drop = 32, k_action = 114, k_faststand = 98, k_restart = 118;
+
+          struct Vec3 { float x, y, z; };
+          struct Quat { float x, y, z, w; };
+          struct Il2CppString;
+
+          typedef void* (*t_dom_get)();
+          typedef void* (*t_thr_att)(void*);
+          typedef void* (*t_res_ic)(const char*);
+          typedef Il2CppString* (*t_str_new)(const char*);
+          typedef void* (*t_cam_main)();
+          typedef void (*t_cam_fov)(void*, float);
+          typedef void* (*t_comp_trans)(void*);
+          typedef void (*t_trans_get_pos)(void*, Vec3*);
+          typedef void (*t_trans_set_pos)(void*, Vec3*);
+          typedef void (*t_trans_set_rot)(void*, Quat*);
+          typedef void (*t_time_scale)(float);
+          typedef float (*t_time_dt)();
+          typedef void (*t_set_vol)(float);
+          typedef void (*t_load_scene)(int);
+          typedef bool (*t_key_int)(int);
+          typedef bool (*t_mouse_btn)(int);
+          typedef float (*t_get_axis)(Il2CppString*);
+          typedef void (*t_mouse_pos)(Vec3*);
+
+          static t_cam_main fn_cam = nullptr;
+          static t_cam_fov fn_fov = nullptr;
+          static t_comp_trans fn_trans = nullptr;
+          static t_trans_get_pos fn_get_pos = nullptr;
+          static t_trans_set_pos fn_set_pos = nullptr;
+          static t_trans_set_rot fn_set_rot = nullptr;
+          static t_time_scale fn_tscale = nullptr;
+          static t_time_dt fn_dt = nullptr;
+          static t_set_vol fn_vol = nullptr;
+          static t_load_scene fn_load_scene = nullptr;
+          static t_key_int fn_key = nullptr;
+          static t_key_int fn_keydown = nullptr;
+          static t_mouse_btn fn_mbtn = nullptr;
+          static t_mouse_btn fn_mbtndown = nullptr;
+          static t_get_axis fn_axis = nullptr;
+          static t_mouse_pos fn_mpos = nullptr;
+          static Il2CppString* s_mx = nullptr;
+          static Il2CppString* s_my = nullptr;
+
+          static void LoadOrig() {
+              if (!h_orig) h_orig = dlopen("libmain_orig.so", RTLD_NOW | RTLD_GLOBAL);
           }
 
-          static void UpdateLogic(bool is_menu) {
-              if (is_menu) {
-                  HideObj("Joystick"); HideObj("DropButton"); HideObj("CrouchButton");
-                  return;
+          extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* r) {
+              LoadOrig();
+              if (h_orig) {
+                  auto f = (jint(*)(JavaVM*, void*))dlsym(h_orig, "JNI_OnLoad");
+                  if (f) return f(vm, r);
               }
-              if (fn_cam && fn_fov && fn_cam()) fn_fov(fn_cam(), g_fov);
-              if (fn_ambient) fn_ambient(fx_bright ? 2.5f : 1.0f);
-              if (fn_reflect) fn_reflect(fx_glow ? 2.2f : 1.0f);
+              return JNI_VERSION_1_6;
           }
-              if (g_pause) {
-                  float px = (sw - 420.0f) * 0.5f, py = (sh - 440.0f) * 0.5f;
-                  Rect(px, py, 420.0f, 440.0f, sw, sh, 0.04f, 0.04f, 0.04f, 0.94f);
-                  DrawText("PAUSED [ESC]", px + 120.0f, py + 20.0f, 2.6f, sw, sh, 1.0f, 1.0f, 1.0f);
-                  // Кнопка CONTROLS и кликабельные слоты переназначения (0..6)
-                  Rect(px + 30.0f, py + 70.0f, 360.0f, 38.0f, sw, sh, 0.9f, 0.75f, 0.1f, 0.95f);
-                  DrawText(g_controls ? "HIDE CONTROLS" : "REBIND CONTROLS", px + 95.0f, py + 81.0f, 2.1f, sw, sh, 0.05f, 0.05f, 0.05f);
-                  if (click && ClickIn(cx, cy, px + 30.0f, py + 70.0f, 360.0f, 38.0f)) g_controls = !g_controls;
-                  if (g_controls) {
-                      const char* names[7] = {"TAKE (LMB)", "FIRE (RMB)", "DROP (SPACE)", "SIT (E)", "HIDE (R)", "FAST UP (B)", "RESTART (V)"};
-                      for (int i = 0; i < 7; i++) {
-                          float ry = py + 120.0f + i * 36.0f;
-                          Rect(px + 30.0f, ry, 360.0f, 30.0f, sw, sh, rebind_slot == i ? 0.3f : 0.15f, 0.15f, 0.15f, 0.9f);
-                          DrawText(rebind_slot == i ? "PRESS ANY KEY..." : names[i], px + 45.0f, ry + 7.0f, 1.9f, sw, sh, 1.0f, 1.0f, 1.0f);
-                          if (click && ClickIn(cx, cy, px + 30.0f, ry, 360.0f, 30.0f)) rebind_slot = i;
+
+          extern "C" void android_main(void* s) {
+              LoadOrig();
+              if (h_orig) {
+                  auto f = (void(*)(void*))dlsym(h_orig, "android_main");
+                  if (f) f(s);
+              }
+          }
+
+          static Quat EulerToQuat(float pitch, float yaw) {
+              float p = pitch * 0.01745329f * 0.5f, y = yaw * 0.01745329f * 0.5f;
+              float sp = sinf(p), cp = cosf(p), sy = sinf(y), cy = cosf(y);
+              return { sp * cy, cp * sy, -sp * sy, cp * cy };
+          }
+
+          static GLuint g_prog = 0;
+          static GLint g_col = -1;
+
+          static void InitGL() {
+              if (g_prog) return;
+              const char* vs = "#version 300 es\nlayout(location=0) in vec2 p; void main(){ gl_Position = vec4(p,0.0,1.0); }";
+              const char* fs = "#version 300 es\nprecision mediump float; uniform vec4 c; out vec4 o; void main(){ o = c; }";
+              GLuint v = glCreateShader(GL_VERTEX_SHADER);
+              glShaderSource(v, 1, &vs, nullptr); glCompileShader(v);
+              GLuint f = glCreateShader(GL_FRAGMENT_SHADER);
+              glShaderSource(f, 1, &fs, nullptr); glCompileShader(f);
+              g_prog = glCreateProgram();
+              glAttachShader(g_prog, v); glAttachShader(g_prog, f); glLinkProgram(g_prog);
+              g_col = glGetUniformLocation(g_prog, "c");
+          }
+
+          static void Rect(float x, float y, float w, float h, float sw, float sh, float r, float g, float b, float a) {
+              InitGL();
+              float x1 = (x / sw) * 2.0f - 1.0f, y1 = 1.0f - (y / sh) * 2.0f;
+              float x2 = ((x + w) / sw) * 2.0f - 1.0f, y2 = 1.0f - ((y + h) / sh) * 2.0f;
+              float v[] = { x1, y1, x2, y1, x1, y2, x2, y2 };
+              glUseProgram(g_prog);
+              glUniform4f(g_col, r, g, b, a);
+              glEnableVertexAttribArray(0);
+              glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, v);
+              glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+              glDisableVertexAttribArray(0);
+          }
+
+          static void DrawGlyph(char ch, float x, float y, float sc, float sw, float sh, float r, float g, float b) {
+              const uint8_t* g5 = nullptr;
+              static const uint8_t font[][7] = {
+                  {14,17,17,31,17,17,17}, {30,17,17,30,17,17,30}, {14,17,16,16,16,17,14}, {28,18,17,17,17,18,28},
+                  {31,16,16,30,16,16,31}, {31,16,16,30,16,16,16}, {14,17,16,23,17,17,15}, {17,17,17,31,17,17,17},
+                  {14,4,4,4,4,4,14},      {7,2,2,2,2,18,12},      {17,18,20,24,20,18,17}, {16,16,16,16,16,16,31},
+                  {17,27,21,21,17,17,17}, {17,25,21,19,17,17,17}, {14,17,17,17,17,17,14}, {30,17,17,30,16,16,16},
+                  {14,17,17,17,21,18,13}, {30,17,17,30,20,18,17}, {15,16,16,14,1,1,30},   {31,4,4,4,4,4,4},
+                  {17,17,17,17,17,17,14}, {17,17,17,17,17,10,4},  {17,17,17,21,21,27,17}, {17,17,10,4,10,17,17},
+                  {17,17,10,4,4,4,4},     {31,1,2,4,8,16,31},     {14,17,19,21,25,17,14}, {4,12,4,4,4,4,14},
+                  {14,17,1,6,8,16,31},    {30,1,1,14,1,1,30},     {2,6,10,18,31,2,2},     {31,16,30,1,1,17,14},
+                  {14,16,30,17,17,17,14}, {31,1,2,4,8,8,8},       {14,17,17,14,17,17,14}, {14,17,17,15,1,1,14},
+                  {0,0,10,21,0,0,0},      {0,4,0,0,0,4,0},        {0,0,0,0,0,12,12},      {0,0,0,14,0,0,0},
+                  {0,4,4,31,4,4,0}
+              };
+              if (ch >= 'A' && ch <= 'Z') g5 = font[ch - 'A'];
+              else if (ch >= 'a' && ch <= 'z') g5 = font[ch - 'a'];
+              else if (ch >= '0' && ch <= '9') g5 = font[26 + (ch - '0')];
+              else if (ch == '~') g5 = font[36];
+              else if (ch == ':') g5 = font[37];
+              else if (ch == '.') g5 = font[38];
+              else if (ch == '-') g5 = font[39];
+              else if (ch == '+') g5 = font[40];
+              if (!g5) return;
+              for (int row = 0; row < 7; row++)
+                  for (int col = 0; col < 5; col++)
+                      if (g5[row] & (1 << (4 - col)))
+                          Rect(x + col * sc, y + row * sc, sc, sc, sw, sh, r, g, b, 1.0f);
+          }
+
+          static void DrawText(const char* txt, float x, float y, float sc, float sw, float sh, float r, float g, float b) {
+              float cx = x;
+              for (int i = 0; txt[i]; i++) {
+                  if (txt[i] != ' ') DrawGlyph(txt[i], cx, y, sc, sw, sh, r, g, b);
+                  cx += 6.0f * sc;
+              }
+          }
+
+          static void KeyCap(float x, float y, float w, float h, const char* lbl, int kc, float sw, float sh) {
+              bool on = (fn_key && kc > 0) ? fn_key(kc) : false;
+              Rect(x, y, w, h, sw, sh, on ? 0.95f : 0.08f, on ? 0.95f : 0.08f, on ? 0.95f : 0.08f, on ? 0.90f : 0.65f);
+              float sc = 2.2f, tw = strlen(lbl) * 6.0f * sc;
+              DrawText(lbl, x + (w - tw) * 0.5f, y + (h - 7.0f * sc) * 0.5f, sc, sw, sh, on ? 0.05f : 1.0f, on ? 0.05f : 1.0f, on ? 0.05f : 1.0f);
+          }
+
+          static void MouseCap(float x, float y, float w, float h, const char* lbl, int btn, float sw, float sh) {
+              bool on = (fn_mbtn && btn >= 0) ? fn_mbtn(btn) : false;
+              Rect(x, y, w, h, sw, sh, on ? 0.95f : 0.08f, on ? 0.95f : 0.08f, on ? 0.95f : 0.08f, on ? 0.90f : 0.65f);
+              if (lbl[0]) {
+                  float sc = 1.8f, tw = strlen(lbl) * 6.0f * sc;
+                  DrawText(lbl, x + (w - tw) * 0.5f, y + (h - 7.0f * sc) * 0.5f, sc, sw, sh, on ? 0.05f : 1.0f, on ? 0.05f : 1.0f, on ? 0.05f : 1.0f);
+              }
+          }
+          static bool ClickIn(float mx, float my, float x, float y, float w, float h) {
+              return (mx >= x && mx <= x + w && my >= y && my <= y + h);
+          }
+
+          static void DrawReShadeMenu(float cx, float cy, bool click, float sw, float sh) {
+              Rect(25.0f, 70.0f, 380.0f, 310.0f, sw, sh, 0.03f, 0.03f, 0.03f, 0.94f);
+              DrawText("RESHADE VISUALS", 45.0f, 90.0f, 2.4f, sw, sh, 1.0f, 1.0f, 1.0f);
+              Rect(45.0f, 135.0f, 340.0f, 38.0f, sw, sh, g_hollow_bright ? 0.25f : 0.12f, g_hollow_bright ? 0.35f : 0.12f, 0.15f, 0.9f);
+              DrawText(g_hollow_bright ? "HOLLOW BRIGHT: ON" : "HOLLOW BRIGHT: OFF", 58.0f, 146.0f, 2.1f, sw, sh, 1.0f, 1.0f, 1.0f);
+              if (click && ClickIn(cx, cy, 45.0f, 135.0f, 340.0f, 38.0f)) g_hollow_bright = !g_hollow_bright;
+              Rect(45.0f, 185.0f, 340.0f, 38.0f, sw, sh, g_magic_bloom ? 0.25f : 0.12f, g_magic_bloom ? 0.35f : 0.12f, 0.15f, 0.9f);
+              DrawText(g_magic_bloom ? "MAGIC BLOOM: ON" : "MAGIC BLOOM: OFF", 58.0f, 196.0f, 2.1f, sw, sh, 1.0f, 1.0f, 1.0f);
+              if (click && ClickIn(cx, cy, 45.0f, 185.0f, 340.0f, 38.0f)) g_magic_bloom = !g_magic_bloom;
+              Rect(45.0f, 235.0f, 340.0f, 38.0f, sw, sh, g_shotgun_glow ? 0.25f : 0.12f, g_shotgun_glow ? 0.35f : 0.12f, 0.15f, 0.9f);
+              DrawText(g_shotgun_glow ? "SHOTGUN GLOW: ON" : "SHOTGUN GLOW: OFF", 58.0f, 246.0f, 2.1f, sw, sh, 1.0f, 1.0f, 1.0f);
+              if (click && ClickIn(cx, cy, 45.0f, 235.0f, 340.0f, 38.0f)) g_shotgun_glow = !g_shotgun_glow;
+
+              char fbuf[32];
+              snprintf(fbuf, sizeof(fbuf), "FOV: %.0f", g_fov);
+              DrawText(fbuf, 45.0f, 298.0f, 2.2f, sw, sh, 1.0f, 1.0f, 1.0f);
+              Rect(260.0f, 290.0f, 50.0f, 36.0f, sw, sh, 0.2f, 0.2f, 0.2f, 0.9f);
+              DrawText("-", 278.0f, 298.0f, 2.4f, sw, sh, 1.0f, 1.0f, 1.0f);
+              if (click && ClickIn(cx, cy, 260.0f, 290.0f, 50.0f, 36.0f) && g_fov > 60.0f) g_fov -= 5.0f;
+              Rect(325.0f, 290.0f, 50.0f, 36.0f, sw, sh, 0.2f, 0.2f, 0.2f, 0.9f);
+              DrawText("+", 343.0f, 298.0f, 2.4f, sw, sh, 1.0f, 1.0f, 1.0f);
+              if (click && ClickIn(cx, cy, 325.0f, 290.0f, 50.0f, 36.0f) && g_fov < 120.0f) g_fov += 5.0f;
+          }
+
+          static void RenderHUD(float sw, float sh) {
+              GLint prev_prog = 0, prev_abuf = 0, prev_ebuf = 0, prev_vao = 0;
+              GLboolean prev_blend = glIsEnabled(GL_BLEND), prev_depth = glIsEnabled(GL_DEPTH_TEST), prev_cull = glIsEnabled(GL_CULL_FACE);
+              glGetIntegerv(GL_CURRENT_PROGRAM, &prev_prog);
+              glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &prev_abuf);
+              glGetIntegerv(GL_ELEMENT_ARRAY_BUFFER_BINDING, &prev_ebuf);
+              glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &prev_vao);
+
+              glBindVertexArray(0);
+              glBindBuffer(GL_ARRAY_BUFFER, 0);
+              glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+              glDisable(GL_DEPTH_TEST);
+              glDisable(GL_CULL_FACE);
+              glEnable(GL_BLEND);
+              glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+
+              Vec3 mp = {0, 0, 0};
+              if (fn_mpos) fn_mpos(&mp);
+              float cx = mp.x, cy = sh - mp.y;
+              bool click = (fn_mbtndown ? fn_mbtndown(0) : false);
+              bool in_game = (fn_cam && fn_cam() != nullptr);
+
+              if (in_game) {
+                  if (g_hollow_bright) Rect(0, 0, sw, sh, sw, sh, 0.85f, 0.90f, 1.0f, 0.08f);
+                  if (g_magic_bloom) Rect(0, 0, sw, sh, sw, sh, 1.0f, 0.94f, 0.82f, 0.08f);
+                  if (g_shotgun_glow) Rect(0, 0, sw, sh, sw, sh, 1.0f, 0.90f, 0.75f, 0.05f);
+
+                  Rect(sw * 0.5f - 2.5f, sh * 0.5f - 2.5f, 5.0f, 5.0f, sw, sh, 1.0f, 1.0f, 1.0f, 0.95f);
+                  Rect(sw * 0.5f + 22.0f, sh * 0.5f - 18.0f, 56.0f, 34.0f, sw, sh, 0.05f, 0.05f, 0.05f, 0.65f);
+                  DrawText("LMB", sw * 0.5f + 30.0f, sh * 0.5f - 8.0f, 2.2f, sw, sh, 1.0f, 1.0f, 1.0f);
+
+                  Rect(24.0f, sh - 80.0f, 175.0f, 42.0f, sw, sh, 0.05f, 0.05f, 0.05f, 0.65f);
+                  DrawText("SPACE DROP", 36.0f, sh - 67.0f, 2.2f, sw, sh, 1.0f, 1.0f, 1.0f);
+              } else {
+                  Rect(24.0f, 24.0f, 220.0f, 44.0f, sw, sh, 0.08f, 0.08f, 0.08f, 0.88f);
+                  DrawText("KBM SETTINGS", 40.0f, 38.0f, 2.1f, sw, sh, 1.0f, 0.85f, 0.2f);
+                  if (click && ClickIn(cx, cy, 24.0f, 24.0f, 220.0f, 44.0f)) g_main_settings_open = !g_main_settings_open;
+
+                  if (g_main_settings_open) {
+                      float mw = 400.0f, mh = 180.0f, px = 24.0f, py = 78.0f;
+                      Rect(px, py, mw, mh, sw, sh, 0.04f, 0.04f, 0.04f, 0.94f);
+                      char buf[64];
+                      snprintf(buf, sizeof(buf), "FOV: %.0f", g_fov);
+                      DrawText(buf, px + 24.0f, py + 28.0f, 2.2f, sw, sh, 1.0f, 1.0f, 1.0f);
+                      Rect(px + 240.0f, py + 20.0f, 45.0f, 34.0f, sw, sh, 0.2f, 0.2f, 0.2f, 0.9f);
+                      DrawText("-", px + 256.0f, py + 28.0f, 2.4f, sw, sh, 1.0f, 1.0f, 1.0f);
+                      if (click && ClickIn(cx, cy, px + 240.0f, py + 20.0f, 45.0f, 34.0f) && g_fov > 60.0f) g_fov -= 5.0f;
+                      Rect(px + 295.0f, py + 20.0f, 45.0f, 34.0f, sw, sh, 0.2f, 0.2f, 0.2f, 0.9f);
+                      DrawText("+", px + 311.0f, py + 28.0f, 2.4f, sw, sh, 1.0f, 1.0f, 1.0f);
+                      if (click && ClickIn(cx, cy, px + 295.0f, py + 20.0f, 45.0f, 34.0f) && g_fov < 120.0f) g_fov += 5.0f;
+
+                      snprintf(buf, sizeof(buf), "SENS: %.1f", g_sens);
+                      DrawText(buf, px + 24.0f, py + 78.0f, 2.2f, sw, sh, 1.0f, 1.0f, 1.0f);
+                      Rect(px + 240.0f, py + 70.0f, 45.0f, 34.0f, sw, sh, 0.2f, 0.2f, 0.2f, 0.9f);
+                      DrawText("-", px + 256.0f, py + 78.0f, 2.4f, sw, sh, 1.0f, 1.0f, 1.0f);
+                      if (click && ClickIn(cx, cy, px + 240.0f, py + 70.0f, 45.0f, 34.0f) && g_sens > 0.5f) g_sens -= 0.5f;
+                      Rect(px + 295.0f, py + 70.0f, 45.0f, 34.0f, sw, sh, 0.2f, 0.2f, 0.2f, 0.9f);
+                      DrawText("+", px + 311.0f, py + 78.0f, 2.4f, sw, sh, 1.0f, 1.0f, 1.0f);
+                      if (click && ClickIn(cx, cy, px + 295.0f, py + 70.0f, 45.0f, 34.0f) && g_sens < 10.0f) g_sens += 0.5f;
+
+                      DrawText("E: CROUCH  SPACE: DROP  TAB: RESHADE", px + 24.0f, py + 132.0f, 1.7f, sw, sh, 0.85f, 0.85f, 0.85f);
+                  }
+              }
+
+              float s = 48.0f, gap = 5.0f, sx = sw - 465.0f, sy = sh - 285.0f;
+              KeyCap(sx + 0 * (s + gap), sy, s, s, "~", 96, sw, sh);
+              KeyCap(sx + 1 * (s + gap), sy, s, s, "1", 49, sw, sh);
+              KeyCap(sx + 2 * (s + gap), sy, s, s, "2", 50, sw, sh);
+              KeyCap(sx + 3 * (s + gap), sy, s, s, "3", 51, sw, sh);
+              KeyCap(sx + 4 * (s + gap), sy, s, s, "4", 52, sw, sh);
+              KeyCap(sx + 5 * (s + gap), sy, s, s, "5", 53, sw, sh);
+
+              float y2 = sy + s + gap, x2 = sx + s * 1.45f + gap;
+              KeyCap(sx, y2, s * 1.45f, s, "TAB", 9, sw, sh);
+              KeyCap(x2 + 0 * (s + gap), y2, s, s, "Q", 113, sw, sh);
+              KeyCap(x2 + 1 * (s + gap), y2, s, s, "W", k_fwd, sw, sh);
+              KeyCap(x2 + 2 * (s + gap), y2, s, s, "E", k_crouch, sw, sh);
+              KeyCap(x2 + 3 * (s + gap), y2, s, s, "R", k_action, sw, sh);
+              KeyCap(x2 + 4 * (s + gap), y2, s, s, "T", 116, sw, sh);
+
+              float y3 = y2 + s + gap, x3 = sx + s * 1.75f + gap;
+              KeyCap(sx, y3, s * 1.75f, s, "CAPS", 301, sw, sh);
+              KeyCap(x3 + 0 * (s + gap), y3, s, s, "A", k_left, sw, sh);
+              KeyCap(x3 + 1 * (s + gap), y3, s, s, "S", k_back, sw, sh);
+              KeyCap(x3 + 2 * (s + gap), y3, s, s, "D", k_right, sw, sh);
+              KeyCap(x3 + 3 * (s + gap), y3, s, s, "F", 102, sw, sh);
+              KeyCap(x3 + 4 * (s + gap), y3, s, s, "G", 103, sw, sh);
+
+              float y4 = y3 + s + gap, x4 = sx + s * 1.95f + gap;
+              KeyCap(sx, y4, s * 1.95f, s, "SHIFT", 304, sw, sh);
+              KeyCap(x4 + 0 * (s + gap), y4, s, s, "Z", 122, sw, sh);
+              KeyCap(x4 + 1 * (s + gap), y4, s, s, "X", 120, sw, sh);
+              KeyCap(x4 + 2 * (s + gap), y4, s, s, "C", 99, sw, sh);
+              KeyCap(x4 + 3 * (s + gap), y4, s, s, "V", k_restart, sw, sh);
+              KeyCap(x4 + 4 * (s + gap), y4, s, s, "B", k_faststand, sw, sh);
+
+              float y5 = y4 + s + gap;
+              KeyCap(sx, y5, s * 1.5f, s, "CTRL", 306, sw, sh);
+              KeyCap(sx + s * 1.5f + gap, y5, s * 1.4f, s, "ALT", 308, sw, sh);
+              KeyCap(sx + s * 2.9f + gap * 2, y5, s * 3.8f, s, "SPACE", k_drop, sw, sh);
+
+              float mx = sx + 368.0f, my = sy + 28.0f;
+              MouseCap(mx, my, 36.0f, 58.0f, "LMB", 0, sw, sh);
+              MouseCap(mx + 40.0f, my, 36.0f, 58.0f, "RMB", 1, sw, sh);
+              MouseCap(mx, my + 62.0f, 76.0f, 84.0f, "", 2, sw, sh);
+
+              if (g_reshade_open) DrawReShadeMenu(cx, cy, click, sw, sh);
+
+              glBindVertexArray(prev_vao);
+              glBindBuffer(GL_ARRAY_BUFFER, prev_abuf);
+              glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, prev_ebuf);
+              glUseProgram(prev_prog);
+              if (!prev_blend) glDisable(GL_BLEND);
+              if (prev_depth) glEnable(GL_DEPTH_TEST);
+              if (prev_cull) glEnable(GL_CULL_FACE);
+          }
+          typedef EGLBoolean (*t_eglSwapBuffers)(EGLDisplay, EGLSurface);
+          static t_eglSwapBuffers orig_eglSwapBuffers = nullptr;
+
+          static EGLBoolean my_eglSwapBuffers(EGLDisplay dpy, EGLSurface surf) {
+              EGLint w = 0, h = 0;
+              eglQuerySurface(dpy, surf, EGL_WIDTH, &w);
+              eglQuerySurface(dpy, surf, EGL_HEIGHT, &h);
+
+              if (!g_ready) {
+                  h_il2cpp = dlopen("libil2cpp.so", RTLD_NOLOAD);
+                  if (h_il2cpp) {
+                      auto dget = (t_dom_get)dlsym(h_il2cpp, "il2cpp_domain_get");
+                      auto tatt = (t_thr_att)dlsym(h_il2cpp, "il2cpp_thread_attach");
+                      auto ric = (t_res_ic)dlsym(h_il2cpp, "il2cpp_resolve_icall");
+                      if (dget && tatt && ric) {
+                          void* d = dget();
+                          if (d) tatt(d);
+                          fn_cam = (t_cam_main)ric("UnityEngine.Camera::get_main()");
+                          fn_fov = (t_cam_fov)ric("UnityEngine.Camera::set_fieldOfView(System.Single)");
+                          fn_trans = (t_comp_trans)ric("UnityEngine.Component::get_transform()");
+                          fn_get_pos = (t_trans_get_pos)ric("UnityEngine.Transform::get_position_Injected(UnityEngine.Vector3&)");
+                          fn_set_pos = (t_trans_set_pos)ric("UnityEngine.Transform::set_position_Injected(UnityEngine.Vector3&)");
+                          fn_set_rot = (t_trans_set_rot)ric("UnityEngine.Transform::set_rotation_Injected(UnityEngine.Quaternion&)");
+                          fn_tscale = (t_time_scale)ric("UnityEngine.Time::set_timeScale(System.Single)");
+                          fn_dt = (t_time_dt)ric("UnityEngine.Time::get_deltaTime()");
+                          fn_vol = (t_set_vol)ric("UnityEngine.AudioListener::set_volume(System.Single)");
+                          fn_load_scene = (t_load_scene)ric("UnityEngine.SceneManagement.SceneManager::LoadScene(System.Int32)");
+                          fn_key = (t_key_int)ric("UnityEngine.Input::GetKeyInt(UnityEngine.KeyCode)");
+                          fn_keydown = (t_key_int)ric("UnityEngine.Input::GetKeyDownInt(UnityEngine.KeyCode)");
+                          fn_mbtn = (t_mouse_btn)ric("UnityEngine.Input::GetMouseButton(System.Int32)");
+                          fn_mbtndown = (t_mouse_btn)ric("UnityEngine.Input::GetMouseButtonDown(System.Int32)");
+                          fn_axis = (t_get_axis)ric("UnityEngine.Input::GetAxis(System.String)");
+                          fn_mpos = (t_mouse_pos)ric("UnityEngine.Input::get_mousePosition_Injected(UnityEngine.Vector3&)");
+                          auto str_new = (t_str_new)dlsym(h_il2cpp, "il2cpp_string_new");
+                          if (str_new) { s_mx = str_new("Mouse X"); s_my = str_new("Mouse Y"); }
+                          g_ready = true;
                       }
                   }
               }
-              if (g_reshade) {
-                  Rect(25.0f, 70.0f, 360.0f, 160.0f, sw, sh, 0.04f, 0.04f, 0.04f, 0.94f);
-                  DrawText("RESHADE [TAB]", 45.0f, 88.0f, 2.3f, sw, sh, 1.0f, 1.0f, 1.0f);
-                  Rect(45.0f, 130.0f, 320.0f, 36.0f, sw, sh, fx_bright ? 0.2f : 0.12f, fx_bright ? 0.4f : 0.12f, 0.15f, 0.9f);
-                  DrawText(fx_bright ? "HOLLOW BRIGHT: ON" : "HOLLOW BRIGHT: OFF", 58.0f, 140.0f, 2.0f, sw, sh, 1.0f, 1.0f, 1.0f);
-                  if (click && ClickIn(cx, cy, 45.0f, 130.0f, 320.0f, 36.0f)) fx_bright = !fx_bright;
-                  Rect(45.0f, 178.0f, 320.0f, 36.0f, sw, sh, fx_glow ? 0.2f : 0.12f, fx_glow ? 0.4f : 0.12f, 0.15f, 0.9f);
-                  DrawText(fx_glow ? "MAGIC BLOOM: ON" : "MAGIC BLOOM: OFF", 58.0f, 188.0f, 2.0f, sw, sh, 1.0f, 1.0f, 1.0f);
-                  if (click && ClickIn(cx, cy, 45.0f, 178.0f, 320.0f, 36.0f)) fx_glow = !fx_glow;
+
+              bool in_game = (fn_cam && fn_cam() != nullptr);
+
+              if (g_ready && fn_keydown) {
+                  if (fn_keydown(27) && in_game) {
+                      g_pause_open = !g_pause_open;
+                      if (g_pause_open) g_reshade_open = false;
+                      if (fn_tscale) fn_tscale(g_pause_open ? 0.0f : 1.0f);
+                  }
+                  if (fn_keydown(9) && !g_pause_open) g_reshade_open = !g_reshade_open;
+                  if (fn_keydown(k_crouch) && !g_pause_open && in_game) g_crouching = !g_crouching;
+                  if (fn_keydown(k_faststand) && !g_pause_open && in_game && g_crouching) g_crouching = false;
+                  if (fn_keydown(k_restart) && !g_pause_open && in_game && fn_load_scene) fn_load_scene(1);
               }
+
+              if (g_ready && fn_cam && fn_fov) {
+                  void* c = fn_cam();
+                  if (c) {
+                      fn_fov(c, in_game ? g_fov : 60.0f);
+                      if (in_game && fn_trans && fn_get_pos && fn_set_pos && fn_set_rot && !g_pause_open && !g_reshade_open) {
+                          void* tr = fn_trans(c);
+                          if (tr) {
+                              if (fn_axis && s_mx && s_my) {
+                                  g_rot_y += fn_axis(s_mx) * g_sens * 2.0f;
+                                  g_rot_x -= fn_axis(s_my) * g_sens * 2.0f;
+                                  if (g_rot_x > 85.0f) g_rot_x = 85.0f;
+                                  if (g_rot_x < -85.0f) g_rot_x = -85.0f;
+                              }
+                              Quat q = EulerToQuat(g_rot_x, g_rot_y);
+                              fn_set_rot(tr, &q);
+
+                              float fwd = ((fn_key && fn_key(k_fwd)) ? 1.0f : 0.0f) - ((fn_key && fn_key(k_back)) ? 1.0f : 0.0f);
+                              float str = ((fn_key && fn_key(k_right)) ? 1.0f : 0.0f) - ((fn_key && fn_key(k_left)) ? 1.0f : 0.0f);
+                              Vec3 pos;
+                              fn_get_pos(tr, &pos);
+                              float target_y = g_crouching ? 0.85f : 1.65f;
+                              pos.y += (target_y - pos.y) * 0.25f;
+
+                              if (fwd != 0.0f || str != 0.0f) {
+                                  float yaw_rad = g_rot_y * 0.01745329f;
+                                  float dt = fn_dt ? fn_dt() : 0.016f;
+                                  float spd = (g_crouching ? 2.2f : 4.2f) * dt;
+                                  pos.x += (sinf(yaw_rad) * fwd + cosf(yaw_rad) * str) * spd;
+                                  pos.z += (cosf(yaw_rad) * fwd - sinf(yaw_rad) * str) * spd;
+                              }
+                              fn_set_pos(tr, &pos);
+                          }
+                      }
+                  }
+              }
+
+              if (w > 0 && h > 0) RenderHUD((float)w, (float)h);
+              return orig_eglSwapBuffers ? orig_eglSwapBuffers(dpy, surf) : EGL_TRUE;
           }
-          BT=$(ls -d /usr/local/lib/android/sdk/build-tools/* | tail -1)
-          "$BT/zipalign" -f 4 base.apk ready.apk
-          keytool -genkey -v -keystore k.jks -alias a -keyalg RSA -keysize 2048 -validity 999 -storepass 123456 -keypass 123456 -dname "CN=M"
-          "$BT/apksigner" sign --ks k.jks --ks-pass pass:123456 --out FinalMod.apk ready.apk
-      - uses: actions/upload-artifact@v4
+
+          static void HookGot() {
+              dl_iterate_phdr([](struct dl_phdr_info* info, size_t, void*) -> int {
+                  if (!info->dlpi_name || !strstr(info->dlpi_name, "libunity.so")) return 0;
+                  const Elf64_Dyn* dyn = nullptr;
+                  for (int i = 0; i < info->dlpi_phnum; i++) {
+                      if (info->dlpi_phdr[i].p_type == PT_DYNAMIC) {
+                          dyn = (const Elf64_Dyn*)(info->dlpi_addr + info->dlpi_phdr[i].p_vaddr);
+                          break;
+                      }
+                  }
+                  if (!dyn) return 0;
+                  const Elf64_Sym* symtab = nullptr;
+                  const char* strtab = nullptr;
+                  const Elf64_Rela* jmprel = nullptr;
+                  size_t pltrelsz = 0;
+                  for (; dyn->d_tag != DT_NULL; dyn++) {
+                      if (dyn->d_tag == DT_SYMTAB) symtab = (const Elf64_Sym*)(info->dlpi_addr + dyn->d_un.d_ptr);
+                      else if (dyn->d_tag == DT_STRTAB) strtab = (const char*)(info->dlpi_addr + dyn->d_un.d_ptr);
+                      else if (dyn->d_tag == DT_JMPREL) jmprel = (const Elf64_Rela*)(info->dlpi_addr + dyn->d_un.d_ptr);
+                      else if (dyn->d_tag == DT_PLTRELSZ) pltrelsz = dyn->d_un.d_val;
+                  }
+                  if (!symtab || !strtab || !jmprel) return 0;
+                  for (size_t i = 0; i < pltrelsz / sizeof(Elf64_Rela); i++) {
+                      uint32_t sym_idx = ELF64_R_SYM(jmprel[i].r_info);
+                      const char* name = strtab + symtab[sym_idx].st_name;
+                      if (strcmp(name, "eglSwapBuffers") == 0) {
+                          void** got = (void**)(info->dlpi_addr + jmprel[i].r_offset);
+                          uintptr_t page = (uintptr_t)got & ~4095UL;
+                          mprotect((void*)page, 4096, PROT_READ | PROT_WRITE);
+                          orig_eglSwapBuffers = (t_eglSwapBuffers)(*got);
+                          *got = (void*)my_eglSwapBuffers;
+                          return 1;
+                      }
+                  }
+                  return 0;
+              }, nullptr);
+          }
+
+          static void* InitThread(void*) {
+              while (!dlopen("libunity.so", RTLD_NOLOAD)) usleep(50000);
+              usleep(200000);
+              HookGot();
+              return nullptr;
+          }
+
+          __attribute__((constructor))
+          static void OnLoad() {
+              pthread_t t;
+              pthread_create(&t, nullptr, InitThread, nullptr);
+          }
+          EOF
+
+      - name: Compile Proxy libmain.so
+        run: |
+          NDK_CLANG=$(find /usr/local/lib/android/sdk/ndk -name "aarch64-linux-android24-clang++" | head -n 1)
+          $NDK_CLANG -shared -fPIC -O2 -std=c++17 mod.cpp -o libmain.so -llog -lEGL -lGLESv3 -ldl
+
+      - name: Repack & Sign APK
+        run: |
+          mkdir -p apk_work
+          unzip -q base.apk -d apk_work
+          cp orig_lib/lib/arm64-v8a/libmain.so apk_work/lib/arm64-v8a/libmain_orig.so
+          cp libmain.so apk_work/lib/arm64-v8a/libmain.so
+          rm -rf apk_work/META-INF
+          cd apk_work && zip -qr ../unsigned.apk . && cd ..
+          wget -q https://github.com
+          java -jar uber-apk-signer-1.3.0.jar -a unsigned.apk -o signed_apk
+
+      - name: Upload Ready APK
+        uses: actions/upload-artifact@v4
         with:
-          name: FinalMod
-          path: FinalMod.apk
+          name: GrannyLegacyKBM-Full-APK
+          path: signed_apk/*.apk
