@@ -1,789 +1,371 @@
-name: Build GMM Legacy Pro APK
+name: Build Granny Legacy Pro APK
 
 on:
   push:
+    branches: [ main, master ]
   workflow_dispatch:
 
+env:
+  GDRIVE_FILE_ID: "1Pi9xv8TTPZh_wVIEty2zdBUq_dnKplBp"
+  NDK_VERSION: "26.1.10909125"
+  BUILD_TOOLS_VERSION: "34.0.0"
+
 jobs:
-  build-gmm-pro:
+  build-mod-apk:
     runs-on: ubuntu-latest
+
     steps:
-      - name: Install Tools
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq zip unzip wget default-jdk
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
 
-      - name: Download Base APK & Write Pro C++ Mod
-        run: |
-          pip install -q gdown
-          gdown 1Pi9xv8TTPZh_wVIEty2zdBUq_dnKplBp -O base.apk
-          unzip -q base.apk "lib/arm64-v8a/libmain.so" -d orig_lib
+      - name: Setup Android SDK & NDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: |
+            platform-tools
+            build-tools;${{ env.BUILD_TOOLS_VERSION }}
+            ndk;${{ env.NDK_VERSION }}
 
-          cat << 'EOF' > mod.cpp
+      - name: Install Tools and Libraries
+        run: |
+          pip install gdown
+          sudo wget -q https://githubusercontent.com -O /usr/local/bin/apktool
+          sudo wget -q https://bitbucket.org -O /usr/local/bin/apktool.jar
+          sudo chmod +x /usr/local/bin/apktool /usr/local/bin/apktool.jar
+          mkdir -p mod_src/deps
+          git clone --depth 1 https://github.com mod_src/deps/imgui
+          git clone --depth 1 https://github.com mod_src/deps/Dobby
+
+      - name: Download Base APK
+        run: |
+          gdown --id ${{ env.GDRIVE_FILE_ID }} -O base.apk
+          ls -lh base.apk
+      - name: Generate CMakeLists.txt
+        run: |
+          cat << 'EOF' > mod_src/CMakeLists.txt
+          cmake_minimum_required(VERSION 3.18.1)
+          project("main")
+          set(CMAKE_CXX_STANDARD 17)
+
+          set(DOBBY_GENERATE_SHARED OFF CACHE BOOL "" FORCE)
+          set(DOBBY_BUILD_EXAMPLE OFF CACHE BOOL "" FORCE)
+          set(DOBBY_BUILD_TEST OFF CACHE BOOL "" FORCE)
+          add_subdirectory(deps/Dobby)
+
+          include_directories(
+              deps/imgui
+              deps/imgui/backends
+              deps/Dobby/include
+          )
+
+          file(GLOB IMGUI_SOURCES
+              deps/imgui/*.cpp
+              deps/imgui/backends/imgui_impl_opengl3.cpp
+          )
+
+          add_library(main SHARED main.cpp ${IMGUI_SOURCES})
+          target_link_libraries(main dobby log android EGL GLESv3 dl)
+          EOF
+
+      - name: Generate main.cpp
+        run: |
+          cat << 'EOF' > mod_src/main.cpp
           #include <jni.h>
           #include <dlfcn.h>
+          #include <EGL/egl.h>
+          #include <GLES3/gl3.h>
+          #include <android/input.h>
+          #include <android/keycodes.h>
+          #include <android/log.h>
           #include <pthread.h>
           #include <unistd.h>
           #include <cstring>
           #include <cstdio>
-          #include <cmath>
-          #include <cstdint>
-          #include <ctime>
-          #include <link.h>
-          #include <elf.h>
-          #include <sys/mman.h>
-          #include <EGL/egl.h>
-          #include <GLES3/gl3.h>
 
-          static void* h_orig = nullptr;
-          static void* h_il2cpp = nullptr;
-          static bool g_ready = false;
-          static bool g_main_hooked = false;
+          #include "dobby.h"
+          #include "imgui.h"
+          #include "imgui_impl_opengl3.h"
 
-          static bool g_reshade_open = false;
-          static bool g_summary_open = false;
-          static bool g_slowmo = false;
-          static bool g_fov105 = true;
-          static bool g_show_fps_seed = false;
-          static bool g_want_restart = false;
+          #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "GrannyPro", __VA_ARGS__)
 
-          static bool prev_tab = false, prev_zero = false, prev_seven = false, prev_v = false;
+          static bool g_Initialized = false;
+          static bool g_ShowReShade = false;
+          static bool g_ShowSummary = false;
+          static bool g_SlowMo = false;
+          static float g_CurrentFov = 105.0f;
 
-          static float g_cur_x = 640.0f, g_cur_y = 360.0f;
-          static float g_time = 0.0f;
-          static double g_run_sec = 0.0;
-          static double g_last_ts = 0.0;
-          static int g_fps = 60, g_frames = 0;
-          static double g_fps_ts = 0.0;
+          struct ReShadeEffect {
+              const char* name;
+              bool enabled;
+              float intensity;
+          };
 
-          static int g_exit_idx = 0;
-          static int g_diff_idx = 3;
-          static int g_seed_val = 8283;
-          static bool sum_granny = true, sum_grandpa = true, sum_slendrina = false;
+          static ReShadeEffect g_Effects[10] = {
+              {"Hollow Bright", false, 0.65f},
+              {"Magic Bloom",   true,  0.80f},
+              {"Bubbles",       false, 0.50f},
+              {"Shotgun Glow",  true,  0.90f},
+              {"Snow/Dust",     false, 0.45f},
+              {"Lens Flare",    true,  0.75f},
+              {"Light Streaks", false, 0.60f},
+              {"Sun Glare",     false, 0.70f},
+              {"Prism Halo",    false, 0.55f},
+              {"Fireflies",     false, 0.85f}
+          };
 
-          static bool fx_hollow = true;
-          static bool fx_bloom = false;
-          static bool fx_bubbles = true;
-          static bool fx_shotgun = false;
-          static bool fx_dust = false;
-          static bool fx_flare = true;
-          static bool fx_streaks = false;
-          static bool fx_sunglare = false;
-          static bool fx_prism = false;
-          static bool fx_fireflies = false;
+          static bool g_KeyW = false, g_KeyA = false, g_KeyS = false, g_KeyD = false;
+          static bool g_KeyTab = false, g_KeyV = false, g_Key7 = false, g_Key0 = false;
+          static bool g_MouseL = false, g_MouseR = false;
 
-          struct Vec3 { float x, y, z; };
-          struct Il2CppString;
-          struct Il2CppArray { void* klass; void* monitor; void* bounds; uintptr_t max_length; void* vector[1]; };
-          struct MethodInfo { void* methodPointer; };
+          typedef void* (*il2cpp_resolve_icall_t)(const char*);
+          typedef void (*set_timeScale_t)(float);
+          typedef int (*get_buildIndex_t)();
+          typedef void (*load_scene_t)(int);
 
-          typedef void* (*t_dom_get)();
-          typedef void* (*t_thr_att)(void*);
-          typedef void* (*t_res_ic)(const char*);
-          typedef Il2CppString* (*t_str_new)(const char*);
-          typedef void* (*t_type_get)(Il2CppString*);
-          typedef Il2CppArray* (*t_find_objs)(void*, bool);
-          typedef void* (*t_cam_main)();
-          typedef void (*t_cam_fov)(void*, float);
-          typedef void (*t_time_scale)(float);
-          typedef void (*t_fixed_dt)(float);
-          typedef void (*t_load_scene)(int);
-          typedef bool (*t_key_int)(int);
-          typedef bool (*t_mouse_btn)(int);
-          typedef float (*t_get_axis)(Il2CppString*);
-          typedef void (*t_mouse_pos)(Vec3*);
-          typedef float (*t_sl_get_max)(void*);
-          typedef void (*t_sl_set_max)(void*, float);
+          static il2cpp_resolve_icall_t il2cpp_resolve_icall = nullptr;
+          static set_timeScale_t Unity_SetTimeScale = nullptr;
+          static get_buildIndex_t Unity_GetBuildIndex = nullptr;
+          static load_scene_t Unity_LoadScene = nullptr;
 
-          typedef void** (*t_get_asms)(size_t*);
-          typedef void* (*t_asm_img)(void*);
-          typedef void* (*t_cls_name)(void*, const char*, const char*);
-          typedef MethodInfo* (*t_cls_mth)(void*, const char*, int);
-
-          static t_cam_main fn_cam = nullptr;
-          static t_cam_fov fn_fov = nullptr;
-          static t_time_scale fn_tscale = nullptr;
-          static t_fixed_dt fn_fdt = nullptr;
-          static t_load_scene fn_load_scene = nullptr;
-          static t_key_int fn_key = nullptr;
-          static t_mouse_btn fn_mbtn = nullptr;
-          static t_mouse_btn fn_mbtndown = nullptr;
-          static t_get_axis fn_axis = nullptr;
-          static t_mouse_pos fn_mpos = nullptr;
-          static Il2CppString* s_mx = nullptr;
-          static Il2CppString* s_my = nullptr;
-          static double NowSec() {
-              struct timespec ts;
-              clock_gettime(CLOCK_MONOTONIC, &ts);
-              return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
-          }
-
-          static void LoadOrig() {
-              if (!h_orig) h_orig = dlopen("libmain_orig.so", RTLD_NOW | RTLD_GLOBAL);
-          }
-
-          extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* r) {
-              LoadOrig();
-              if (h_orig) {
-                  auto f = (jint(*)(JavaVM*, void*))dlsym(h_orig, "JNI_OnLoad");
-                  if (f) return f(vm, r);
-              }
-              return JNI_VERSION_1_6;
-          }
-
-          extern "C" void android_main(void* s) {
-              LoadOrig();
-              if (h_orig) {
-                  auto f = (void(*)(void*))dlsym(h_orig, "android_main");
-                  if (f) f(s);
+          void TriggerRestartMatch() {
+              if (Unity_GetBuildIndex && Unity_LoadScene) {
+                  int buildIndex = Unity_GetBuildIndex();
+                  if (buildIndex > 0) {
+                      Unity_LoadScene(buildIndex);
+                  }
               }
           }
 
-          static GLuint g_prog = 0;
-          static GLint g_col = -1;
-
-          static void InitGL() {
-              if (g_prog) return;
-              const char* vs = "#version 300 es\nlayout(location=0) in vec2 p; void main(){ gl_Position = vec4(p,0.0,1.0); }";
-              const char* fs = "#version 300 es\nprecision mediump float; uniform vec4 c; out vec4 o; void main(){ o = c; }";
-              GLuint v = glCreateShader(GL_VERTEX_SHADER);
-              glShaderSource(v, 1, &vs, nullptr); glCompileShader(v);
-              GLuint f = glCreateShader(GL_FRAGMENT_SHADER);
-              glShaderSource(f, 1, &fs, nullptr); glCompileShader(f);
-              g_prog = glCreateProgram();
-              glAttachShader(g_prog, v); glAttachShader(g_prog, f); glLinkProgram(g_prog);
-              g_col = glGetUniformLocation(g_prog, "c");
-          }
-
-          static void Rect(float x, float y, float w, float h, float sw, float sh, float r, float g, float b, float a) {
-              InitGL();
-              float x1 = (x / sw) * 2.0f - 1.0f, y1 = 1.0f - (y / sh) * 2.0f;
-              float x2 = ((x + w) / sw) * 2.0f - 1.0f, y2 = 1.0f - ((y + h) / sh) * 2.0f;
-              float v[] = { x1, y1, x2, y1, x1, y2, x2, y2 };
-              glUseProgram(g_prog);
-              glUniform4f(g_col, r, g, b, a);
-              glEnableVertexAttribArray(0);
-              glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, v);
-              glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-              glDisableVertexAttribArray(0);
-          }
-
-          static void RectBorder(float x, float y, float w, float h, float t, float sw, float sh, float r, float g, float b, float a) {
-              Rect(x, y, w, t, sw, sh, r, g, b, a);
-              Rect(x, y + h - t, w, t, sw, sh, r, g, b, a);
-              Rect(x, y, t, h, sw, sh, r, g, b, a);
-              Rect(x + w - t, y, t, h, sw, sh, r, g, b, a);
-          }
-
-          static void GlowCircle(float cx, float cy, float rad, float sw, float sh, float r, float g, float b, float a) {
-              InitGL();
-              const int segs = 20;
-              float v[(segs + 2) * 2];
-              v[0] = (cx / sw) * 2.0f - 1.0f;
-              v[1] = 1.0f - (cy / sh) * 2.0f;
-              for (int i = 0; i <= segs; i++) {
-                  float ang = (float)i / (float)segs * 6.283185f;
-                  float px = cx + cosf(ang) * rad;
-                  float py = cy + sinf(ang) * rad;
-                  v[(i + 1) * 2] = (px / sw) * 2.0f - 1.0f;
-                  v[(i + 1) * 2 + 1] = 1.0f - (py / sh) * 2.0f;
+          void ToggleSlowMo() {
+              g_SlowMo = !g_SlowMo;
+              if (Unity_SetTimeScale) {
+                  Unity_SetTimeScale(g_SlowMo ? 0.2f : 1.0f);
               }
-              glUseProgram(g_prog);
-              glUniform4f(g_col, r, g, b, a);
-              glEnableVertexAttribArray(0);
-              glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, v);
-              glDrawArrays(GL_TRIANGLE_FAN, 0, segs + 2);
-              glDisableVertexAttribArray(0);
           }
 
-          static void DrawGlyph(char ch, float x, float y, float sc, float sw, float sh, float r, float g, float b) {
-              const uint8_t* g5 = nullptr;
-              static const uint8_t font[][7] = {
-                  {14,17,17,31,17,17,17}, {30,17,17,30,17,17,30}, {14,17,16,16,16,17,14}, {28,18,17,17,17,18,28},
-                  {31,16,16,30,16,16,31}, {31,16,16,30,16,16,16}, {14,17,16,23,17,17,15}, {17,17,17,31,17,17,17},
-                  {14,4,4,4,4,4,14},      {7,2,2,2,2,18,12},      {17,18,20,24,20,18,17}, {16,16,16,16,16,16,31},
-                  {17,27,21,21,17,17,17}, {17,25,21,19,17,17,17}, {14,17,17,17,17,17,14}, {30,17,17,30,16,16,16},
-                  {14,17,17,17,21,18,13}, {30,17,17,30,20,18,17}, {15,16,16,14,1,1,30},   {31,4,4,4,4,4,4},
-                  {17,17,17,17,17,17,14}, {17,17,17,17,17,10,4},  {17,17,17,21,21,27,17}, {17,17,10,4,10,17,17},
-                  {17,17,10,4,4,4,4},     {31,1,2,4,8,16,31},     {14,17,19,21,25,17,14}, {4,12,4,4,4,4,14},
-                  {14,17,1,6,8,16,31},    {30,1,1,14,1,1,30},     {2,6,10,18,31,2,2},     {31,16,30,1,1,17,14},
-                  {14,16,30,17,17,17,14}, {31,1,2,4,8,8,8},       {14,17,17,14,17,17,14}, {14,17,17,15,1,1,14},
-                  {0,0,10,21,0,0,0},      {0,4,0,0,0,4,0},        {0,0,0,0,0,12,12},      {0,0,0,14,0,0,0},
-                  {0,4,4,31,4,4,0}
+          void (*orig_Camera_FovSave_Update)(void* instance) = nullptr;
+          void hook_Camera_FovSave_Update(void* instance) {
+              if (orig_Camera_FovSave_Update) orig_Camera_FovSave_Update(instance);
+              if (instance != nullptr) {
+                  float* fovFields = reinterpret_cast<float*>(instance);
+                  for (int i = 2; i < 12; i++) {
+                      if (fovFields[i] >= 60.0f && fovFields[i] <= 90.0f) {
+                          fovFields[i] = g_CurrentFov;
+                      }
+                  }
+              }
+          }
+
+          int32_t (*orig_AInputQueue_getEvent)(AInputQueue* queue, AInputEvent** outEvent) = nullptr;
+          int32_t hook_AInputQueue_getEvent(AInputQueue* queue, AInputEvent** outEvent) {
+              int32_t res = orig_AInputQueue_getEvent(queue, outEvent);
+              if (res >= 0 && outEvent && *outEvent) {
+                  AInputEvent* event = *outEvent;
+                  int32_t type = AInputEvent_getType(event);
+                  ImGuiIO& io = ImGui::GetIO();
+
+                  if (type == AINPUT_EVENT_TYPE_KEY) {
+                      int32_t key = AKeyEvent_getKeyCode(event);
+                      int32_t action = AKeyEvent_getAction(event);
+                      bool down = (action == AKEY_EVENT_ACTION_DOWN);
+                      int32_t rep = AKeyEvent_getRepeatCount(event);
+
+                      if (key == AKEYCODE_W) g_KeyW = down;
+                      if (key == AKEYCODE_A) g_KeyA = down;
+                      if (key == AKEYCODE_S) g_KeyS = down;
+                      if (key == AKEYCODE_D) g_KeyD = down;
+                      if (key == AKEYCODE_TAB) { g_KeyTab = down; if (down && rep == 0) g_ShowReShade = !g_ShowReShade; }
+                      if (key == AKEYCODE_V)   { g_KeyV = down;   if (down && rep == 0) TriggerRestartMatch(); }
+                      if (key == AKEYCODE_7)   { g_Key7 = down;   if (down && rep == 0) ToggleSlowMo(); }
+                      if (key == AKEYCODE_0)   { g_Key0 = down;   if (down && rep == 0) g_ShowSummary = !g_ShowSummary; }
+                  } else if (type == AINPUT_EVENT_TYPE_MOTION) {
+                      float x = AMotionEvent_getX(event, 0);
+                      float y = AMotionEvent_getY(event, 0);
+                      int32_t action = AMotionEvent_getAction(event) & AMOTION_EVENT_ACTION_MASK;
+                      int32_t btn = AMotionEvent_getButtonState(event);
+
+                      io.AddMousePosEvent(x, y);
+                      g_MouseL = (btn & AMOTION_EVENT_BUTTON_PRIMARY) || (action == AMOTION_EVENT_ACTION_DOWN);
+                      g_MouseR = (btn & AMOTION_EVENT_BUTTON_SECONDARY);
+
+                      if (action == AMOTION_EVENT_ACTION_DOWN || action == AMOTION_EVENT_ACTION_BUTTON_PRESS) {
+                          io.AddMouseButtonEvent(0, true);
+                      } else if (action == AMOTION_EVENT_ACTION_UP || action == AMOTION_EVENT_ACTION_BUTTON_RELEASE) {
+                          io.AddMouseButtonEvent(0, false);
+                          g_MouseL = false;
+                      }
+                  }
+              }
+              return res;
+          }
+          EOF
+      - name: Append UI & Build APK
+        run: |
+          cat << 'EOF' >> mod_src/main.cpp
+          void RenderOverlayUI(int width, int height) {
+              ImGuiIO& io = ImGui::GetIO();
+              io.DisplaySize = ImVec2((float)width, (float)height);
+
+              ImGui_ImplOpenGL3_NewFrame();
+              ImGui::NewFrame();
+
+              ImGui::SetNextWindowPos(ImVec2(width - 250.0f, height - 150.0f), ImGuiCond_Always);
+              ImGui::SetNextWindowSize(ImVec2(235.0f, 135.0f), ImGuiCond_Always);
+              ImGui::Begin("##InputHUD", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoBackground);
+
+              auto DrawKey = [](const char* label, bool active, ImVec2 size = ImVec2(36, 32)) {
+                  ImGui::PushStyleColor(ImGuiCol_Button, active ? ImVec4(0.18f, 0.75f, 0.45f, 0.90f) : ImVec4(0.12f, 0.12f, 0.15f, 0.75f));
+                  ImGui::Button(label, size);
+                  ImGui::PopStyleColor();
               };
-              if (ch >= 'A' && ch <= 'Z') g5 = font[ch - 'A'];
-              else if (ch >= 'a' && ch <= 'z') g5 = font[ch - 'a'];
-              else if (ch >= '0' && ch <= '9') g5 = font[26 + (ch - '0')];
-              else if (ch == '~') g5 = font[36];
-              else if (ch == ':') g5 = font[37];
-              else if (ch == '.') g5 = font[38];
-              else if (ch == '-') g5 = font[39];
-              else if (ch == '+') g5 = font[40];
-              if (!g5) return;
-              for (int row = 0; row < 7; row++)
-                  for (int col = 0; col < 5; col++)
-                      if (g5[row] & (1 << (4 - col)))
-                          Rect(x + col * sc, y + row * sc, sc, sc, sw, sh, r, g, b, 1.0f);
-          }
 
-          static void DrawText(const char* txt, float x, float y, float sc, float sw, float sh, float r, float g, float b) {
-              float cx = x;
-              for (int i = 0; txt[i]; i++) {
-                  if (txt[i] != ' ') DrawGlyph(txt[i], cx, y, sc, sw, sh, r, g, b);
-                  cx += 6.0f * sc;
-              }
-          }
+              ImGui::SetCursorPosX(48); DrawKey("W", g_KeyW); ImGui::SameLine(145); DrawKey("LMB", g_MouseL, ImVec2(40, 32)); ImGui::SameLine(); DrawKey("RMB", g_MouseR, ImVec2(40, 32));
+              ImGui::SetCursorPosX(8);  DrawKey("A", g_KeyA); ImGui::SameLine(); DrawKey("S", g_KeyS); ImGui::SameLine(); DrawKey("D", g_KeyD);
+              ImGui::SetCursorPosX(8);  DrawKey("TAB", g_KeyTab, ImVec2(44, 28)); ImGui::SameLine(); DrawKey("V", g_KeyV, ImVec2(28, 28)); ImGui::SameLine(); DrawKey("7", g_Key7, ImVec2(28, 28)); ImGui::SameLine(); DrawKey("0", g_Key0, ImVec2(28, 28));
+              ImGui::End();
 
-          static void KeyCap(float x, float y, float w, float h, const char* lbl, int kc, float sw, float sh) {
-              bool on = (fn_key && kc > 0) ? fn_key(kc) : false;
-              Rect(x, y, w, h, sw, sh, on ? 0.95f : 0.09f, on ? 0.95f : 0.09f, on ? 0.95f : 0.10f, on ? 0.92f : 0.72f);
-              float sc = 1.85f, tw = strlen(lbl) * 6.0f * sc;
-              DrawText(lbl, x + (w - tw) * 0.5f, y + (h - 7.0f * sc) * 0.5f, sc, sw, sh, on ? 0.05f : 1.0f, on ? 0.05f : 1.0f, on ? 0.05f : 1.0f);
-          }
-
-          static void MouseCap(float x, float y, float w, float h, int btn, float sw, float sh) {
-              bool on = (fn_mbtn && btn >= 0) ? fn_mbtn(btn) : false;
-              Rect(x, y, w, h, sw, sh, on ? 0.95f : 0.16f, on ? 0.95f : 0.17f, on ? 0.95f : 0.20f, on ? 0.95f : 0.88f);
-              RectBorder(x, y, w, h, 1.8f, sw, sh, on ? 1.0f : 0.65f, on ? 1.0f : 0.70f, on ? 1.0f : 0.78f, 0.92f);
-          }
-
-          static bool ClickIn(float mx, float my, float x, float y, float w, float h) {
-              return (mx >= x && mx <= x + w && my >= y && my <= y + h);
-          }
-
-          static void DrawCursor(float x, float y, float sw, float sh) {
-              Rect(x, y, 4.0f, 18.0f, sw, sh, 1.0f, 1.0f, 1.0f, 1.0f);
-              Rect(x, y, 14.0f, 4.0f, sw, sh, 1.0f, 1.0f, 1.0f, 1.0f);
-              Rect(x + 4.0f, y + 4.0f, 8.0f, 8.0f, sw, sh, 0.95f, 0.80f, 0.15f, 1.0f);
-          }
-                    static void DrawEffects(float sw, float sh) {
-              g_time += 0.016f;
-              if (fx_hollow) Rect(0, 0, sw, sh, sw, sh, 0.85f, 0.90f, 1.0f, 0.09f);
-              if (fx_bloom) Rect(0, 0, sw, sh, sw, sh, 1.0f, 0.94f, 0.82f, 0.08f);
-              if (fx_shotgun) Rect(0, 0, sw, sh, sw, sh, 1.0f, 0.88f, 0.70f, 0.06f);
-              if (fx_prism) {
-                  Rect(0, 0, sw * 0.12f, sh, sw, sh, 0.4f, 0.8f, 1.0f, 0.07f);
-                  Rect(sw * 0.88f, 0, sw * 0.12f, sh, sw, sh, 1.0f, 0.5f, 0.8f, 0.07f);
-              }
-              if (fx_sunglare) {
-                  GlowCircle(sw * 0.78f, sh * 0.18f, 220.0f, sw, sh, 1.0f, 0.92f, 0.72f, 0.09f);
-                  GlowCircle(sw * 0.78f, sh * 0.18f, 110.0f, sw, sh, 1.0f, 0.96f, 0.85f, 0.12f);
-              }
-              if (fx_flare) {
-                  float fx = sw * 0.76f + sinf(g_time * 0.6f) * 18.0f;
-                  float fy = sh * 0.25f + cosf(g_time * 0.5f) * 12.0f;
-                  GlowCircle(fx, fy, 130.0f, sw, sh, 1.0f, 0.35f, 0.35f, 0.09f);
-                  GlowCircle(fx - 25.0f, fy + 35.0f, 105.0f, sw, sh, 0.35f, 1.0f, 0.55f, 0.08f);
-                  GlowCircle(fx - 55.0f, fy + 75.0f, 80.0f, sw, sh, 0.35f, 0.65f, 1.0f, 0.09f);
-                  GlowCircle(sw * 0.35f, sh * 0.65f, 45.0f, sw, sh, 0.85f, 0.45f, 1.0f, 0.08f);
-              }
-              if (fx_streaks) {
-                  float sy1 = sh * 0.24f + sinf(g_time * 0.7f) * 10.0f;
-                  Rect(sw * 0.15f, sy1, sw * 0.70f, 6.0f, sw, sh, 0.75f, 0.90f, 1.0f, 0.14f);
-                  Rect(sw * 0.28f, sy1 - 8.0f, sw * 0.44f, 22.0f, sw, sh, 0.85f, 0.95f, 1.0f, 0.06f);
-              }
-              if (fx_bubbles) {
-                  for (int i = 0; i < 16; i++) {
-                      float bx = fmodf((float)(i * 137 + 50) + sinf(g_time * 0.9f + i) * 28.0f, sw);
-                      float by = sh - fmodf(g_time * (32.0f + (i % 4) * 11.0f) + i * 73.0f, sh + 80.0f);
-                      float br = 12.0f + (float)(i % 4) * 6.0f;
-                      GlowCircle(bx, by, br, sw, sh, 0.65f, 0.88f, 1.0f, 0.14f);
-                      GlowCircle(bx - br * 0.3f, by - br * 0.3f, br * 0.28f, sw, sh, 1.0f, 1.0f, 1.0f, 0.28f);
-                  }
-              }
-              if (fx_dust) {
-                  for (int i = 0; i < 28; i++) {
-                      float dx = fmodf((float)(i * 97 + 20) + sinf(g_time * 0.6f + i * 1.3f) * 35.0f, sw);
-                      float dy = fmodf((float)(i * 61) + g_time * (14.0f + (i % 3) * 6.0f), sh);
-                      Rect(dx, dy, 3.5f, 3.5f, sw, sh, 1.0f, 0.96f, 0.85f, 0.35f);
-                  }
-              }
-              if (fx_fireflies) {
-                  for (int i = 0; i < 14; i++) {
-                      float fx = fmodf((float)(i * 151 + 80) + cosf(g_time * 0.8f + i) * 45.0f, sw);
-                      float fy = fmodf((float)(i * 89 + 40) + sinf(g_time * 1.1f + i) * 40.0f, sh);
-                      float pulse = 0.5f + 0.5f * sinf(g_time * 3.0f + i * 2.0f);
-                      GlowCircle(fx, fy, 11.0f, sw, sh, 1.0f, 0.82f, 0.25f, 0.16f * pulse);
-                      GlowCircle(fx, fy, 3.5f, sw, sh, 1.0f, 0.95f, 0.55f, 0.55f * pulse);
-                  }
-              }
-          }
-
-          static void RenderHUD(float sw, float sh) {
-              GLint prev_prog = 0, prev_abuf = 0, prev_ebuf = 0, prev_vao = 0;
-              GLboolean prev_blend = glIsEnabled(GL_BLEND), prev_depth = glIsEnabled(GL_DEPTH_TEST), prev_cull = glIsEnabled(GL_CULL_FACE);
-              glGetIntegerv(GL_CURRENT_PROGRAM, &prev_prog);
-              glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &prev_abuf);
-              glGetIntegerv(GL_ELEMENT_ARRAY_BUFFER_BINDING, &prev_ebuf);
-              glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &prev_vao);
-
-              glBindVertexArray(0);
-              glBindBuffer(GL_ARRAY_BUFFER, 0);
-              glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
-              glDisable(GL_DEPTH_TEST);
-              glDisable(GL_CULL_FACE);
-              glEnable(GL_BLEND);
-              glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-
-              DrawEffects(sw, sh);
-
-              if (g_show_fps_seed) {
-                  char info[64];
-                  snprintf(info, sizeof(info), "FPS: %d  SEED: %d", g_fps, g_seed_val);
-                  Rect(18.0f, 18.0f, 250.0f, 32.0f, sw, sh, 0.05f, 0.05f, 0.06f, 0.72f);
-                  DrawText(info, 28.0f, 27.0f, 1.9f, sw, sh, 0.95f, 0.95f, 0.95f);
-              }
-
-              // === ОРИГИНАЛЬНЫЙ ВИДЖЕТ КЛАВИАТУРЫ И МЫШИ (НЕ ТРОНУТ) ===
-              float s = 48.0f, gap = 5.0f, sx = sw - 465.0f, sy = sh - 285.0f;
-              KeyCap(sx + 0 * (s + gap), sy, s, s, "~", 96, sw, sh);
-              KeyCap(sx + 1 * (s + gap), sy, s, s, "1", 49, sw, sh);
-              KeyCap(sx + 2 * (s + gap), sy, s, s, "2", 50, sw, sh);
-              KeyCap(sx + 3 * (s + gap), sy, s, s, "3", 51, sw, sh);
-              KeyCap(sx + 4 * (s + gap), sy, s, s, "4", 52, sw, sh);
-              KeyCap(sx + 5 * (s + gap), sy, s, s, "5", 53, sw, sh);
-
-              float y2 = sy + s + gap, x2 = sx + s * 1.45f + gap;
-              KeyCap(sx, y2, s * 1.45f, s, "TAB", 9, sw, sh);
-              KeyCap(x2 + 0 * (s + gap), y2, s, s, "Q", 113, sw, sh);
-              KeyCap(x2 + 1 * (s + gap), y2, s, s, "W", 119, sw, sh);
-              KeyCap(x2 + 2 * (s + gap), y2, s, s, "E", 101, sw, sh);
-              KeyCap(x2 + 3 * (s + gap), y2, s, s, "R", 114, sw, sh);
-              KeyCap(x2 + 4 * (s + gap), y2, s, s, "T", 116, sw, sh);
-
-              float y3 = y2 + s + gap, x3 = sx + s * 1.75f + gap;
-              KeyCap(sx, y3, s * 1.75f, s, "CAPS", 301, sw, sh);
-              KeyCap(x3 + 0 * (s + gap), y3, s, s, "A", 97, sw, sh);
-              KeyCap(x3 + 1 * (s + gap), y3, s, s, "S", 115, sw, sh);
-              KeyCap(x3 + 2 * (s + gap), y3, s, s, "D", 100, sw, sh);
-              KeyCap(x3 + 3 * (s + gap), y3, s, s, "F", 102, sw, sh);
-              KeyCap(x3 + 4 * (s + gap), y3, s, s, "G", 103, sw, sh);
-
-              float y4 = y3 + s + gap, x4 = sx + s * 1.95f + gap;
-              KeyCap(sx, y4, s * 1.95f, s, "SHIFT", 304, sw, sh);
-              KeyCap(x4 + 0 * (s + gap), y4, s, s, "Z", 122, sw, sh);
-              KeyCap(x4 + 1 * (s + gap), y4, s, s, "X", 120, sw, sh);
-              KeyCap(x4 + 2 * (s + gap), y4, s, s, "C", 99, sw, sh);
-              KeyCap(x4 + 3 * (s + gap), y4, s, s, "V", 118, sw, sh);
-              KeyCap(x4 + 4 * (s + gap), y4, s, s, "B", 98, sw, sh);
-
-              float y5 = y4 + s + gap;
-              KeyCap(sx, y5, s * 1.5f, s, "CTRL", 306, sw, sh);
-              KeyCap(sx + s * 1.5f + gap, y5, s * 1.4f, s, "ALT", 308, sw, sh);
-              KeyCap(sx + s * 2.9f + gap * 2, y5, s * 3.8f, s, "SPACE", 32, sw, sh);
-
-              float mx = sx + 368.0f, my = sy + 28.0f;
-              MouseCap(mx, my, 36.0f, 58.0f, 0, sw, sh);
-              MouseCap(mx + 40.0f, my, 36.0f, 58.0f, 1, sw, sh);
-              MouseCap(mx, my + 62.0f, 76.0f, 84.0f, 2, sw, sh);
-
-              // === КАРТОЧКА RUN SUMMARY (КЛАВИША 0) ===
-              if (g_summary_open) {
-                  float rw = 420.0f, rh = 330.0f, rx = (sw - rw) * 0.5f, ry = (sh - rh) * 0.5f;
-                  Rect(rx, ry, rw, rh, sw, sh, 0.25f, 0.04f, 0.04f, 0.88f);
-                  RectBorder(rx, ry, rw, rh, 2.0f, sw, sh, 0.90f, 0.25f, 0.25f, 0.95f);
-                  DrawText("RUN SUMMARY", rx + 115.0f, ry + 18.0f, 2.6f, sw, sh, 1.0f, 1.0f, 1.0f);
-
-                  int mins = (int)(g_run_sec / 60.0);
-                  double rem = g_run_sec - mins * 60.0;
-                  const char* exits[3] = { "DOOR", "CAR", "SEWER" };
-                  const char* diffs[4] = { "EASY", "NORMAL", "HARD", "EXTREME" };
-                  char l1[64], l2[64], l3[64], l4[64], l5[64];
-                  snprintf(l1, sizeof(l1), "FINAL TIME: %02d:%06.3f", mins, rem);
-                  snprintf(l2, sizeof(l2), "EXIT: %s", exits[g_exit_idx % 3]);
-                  snprintf(l3, sizeof(l3), "DIFFICULTY: %s", diffs[g_diff_idx % 4]);
-                  snprintf(l4, sizeof(l4), "SEED: %d  PRESET: HOLLOW", g_seed_val);
-                  snprintf(l5, sizeof(l5), "GRANNY:%s GRANDPA:%s SLEND:%s", sum_granny ? "ON" : "OFF", sum_grandpa ? "ON" : "OFF", sum_slendrina ? "ON" : "OFF");
-
-                  DrawText(l1, rx + 26.0f, ry + 68.0f, 2.1f, sw, sh, 1.0f, 0.92f, 0.45f);
-                  DrawText(l2, rx + 26.0f, ry + 106.0f, 2.1f, sw, sh, 1.0f, 1.0f, 1.0f);
-                  DrawText(l3, rx + 26.0f, ry + 144.0f, 2.1f, sw, sh, 1.0f, 1.0f, 1.0f);
-                  DrawText(l4, rx + 26.0f, ry + 182.0f, 2.0f, sw, sh, 1.0f, 1.0f, 1.0f);
-                  DrawText(l5, rx + 26.0f, ry + 220.0f, 1.8f, sw, sh, 0.90f, 0.90f, 0.90f);
-                  DrawText("PRESS 0 TO CLOSE", rx + 115.0f, ry + 286.0f, 1.9f, sw, sh, 0.85f, 0.85f, 0.85f);
-              }
-
-              // === ОКНО RESHADE + СПИДРАН НАСТРОЙКИ НА TAB ===
-              if (g_reshade_open) {
-                  float cx = g_cur_x, cy = g_cur_y;
-                  bool click = (fn_mbtndown ? fn_mbtndown(0) : false);
-                  float wx = 25.0f, wy = 35.0f, ww = 680.0f, wh = 400.0f;
-                  Rect(wx, wy, ww, wh, sw, sh, 0.03f, 0.03f, 0.04f, 0.94f);
-                  DrawText("RESHADE & SPEEDRUN (TAB TO CLOSE)", wx + 20.0f, wy + 16.0f, 2.2f, sw, sh, 1.0f, 1.0f, 1.0f);
-
-                  const char* names[10] = {
-                      "HOLLOW BRIGHT", "MAGIC BLOOM", "BUBBLES", "SHOTGUN GLOW", "SNOW / DUST",
-                      "LENS FLARE", "LIGHT STREAKS", "SUN GLARE", "PRISM HALO", "FIREFLIES"
-                  };
-                  bool* vals[10] = {
-                      &fx_hollow, &fx_bloom, &fx_bubbles, &fx_shotgun, &fx_dust,
-                      &fx_flare, &fx_streaks, &fx_sunglare, &fx_prism, &fx_fireflies
-                  };
-                  for (int i = 0; i < 10; i++) {
-                      int col = i / 5, row = i % 5;
-                      float bx = wx + 20.0f + col * 325.0f;
-                      float by = wy + 55.0f + row * 46.0f;
-                      bool active = *vals[i];
-                      Rect(bx, by, 310.0f, 38.0f, sw, sh, active ? 0.22f : 0.11f, active ? 0.36f : 0.11f, active ? 0.25f : 0.13f, 0.92f);
-                      char line[48];
-                      snprintf(line, sizeof(line), "%s: %s", names[i], active ? "ON" : "OFF");
-                      DrawText(line, bx + 14.0f, by + 11.0f, 1.95f, sw, sh, 1.0f, 1.0f, 1.0f);
-                      if (click && ClickIn(cx, cy, bx, by, 310.0f, 38.0f)) *vals[i] = !(*vals[i]);
-                  }
-
-                  float by_bot = wy + 295.0f;
-                  Rect(wx + 20.0f, by_bot, 200.0f, 38.0f, sw, sh, g_fov105 ? 0.25f : 0.12f, g_fov105 ? 0.35f : 0.12f, 0.15f, 0.92f);
-                  DrawText(g_fov105 ? "FOV 105: ON" : "FOV 105: OFF", wx + 34.0f, by_bot + 11.0f, 1.95f, sw, sh, 1.0f, 1.0f, 1.0f);
-                  if (click && ClickIn(cx, cy, wx + 20.0f, by_bot, 200.0f, 38.0f)) g_fov105 = !g_fov105;
-
-                  Rect(wx + 235.0f, by_bot, 210.0f, 38.0f, sw, sh, g_show_fps_seed ? 0.25f : 0.12f, g_show_fps_seed ? 0.35f : 0.12f, 0.15f, 0.92f);
-                  DrawText(g_show_fps_seed ? "FPS+SEED: ON" : "FPS+SEED: OFF", wx + 248.0f, by_bot + 11.0f, 1.95f, sw, sh, 1.0f, 1.0f, 1.0f);
-                  if (click && ClickIn(cx, cy, wx + 235.0f, by_bot, 210.0f, 38.0f)) g_show_fps_seed = !g_show_fps_seed;
-
-                  Rect(wx + 460.0f, by_bot, 195.0f, 38.0f, sw, sh, 0.35f, 0.12f, 0.12f, 0.92f);
-                  DrawText("SUMMARY (0)", wx + 478.0f, by_bot + 11.0f, 1.95f, sw, sh, 1.0f, 1.0f, 1.0f);
-                  if (click && ClickIn(cx, cy, wx + 460.0f, by_bot, 195.0f, 38.0f)) { g_summary_open = !g_summary_open; g_reshade_open = false; }
-
-                  float by_bot2 = wy + 344.0f;
-                  const char* exits[3] = { "DOOR", "CAR", "SEWER" };
-                  const char* diffs[4] = { "EASY", "NORMAL", "HARD", "EXTREME" };
-                  char eb[32], db[32];
-                  snprintf(eb, sizeof(eb), "EXIT: %s", exits[g_exit_idx % 3]);
-                  snprintf(db, sizeof(db), "DIFF: %s", diffs[g_diff_idx % 4]);
-                  Rect(wx + 20.0f, by_bot2, 200.0f, 38.0f, sw, sh, 0.14f, 0.14f, 0.18f, 0.92f);
-                  DrawText(eb, wx + 34.0f, by_bot2 + 11.0f, 1.95f, sw, sh, 1.0f, 1.0f, 1.0f);
-                  if (click && ClickIn(cx, cy, wx + 20.0f, by_bot2, 200.0f, 38.0f)) g_exit_idx++;
-
-                  Rect(wx + 235.0f, by_bot2, 210.0f, 38.0f, sw, sh, 0.14f, 0.14f, 0.18f, 0.92f);
-                  DrawText(db, wx + 248.0f, by_bot2 + 11.0f, 1.95f, sw, sh, 1.0f, 1.0f, 1.0f);
-                  if (click && ClickIn(cx, cy, wx + 235.0f, by_bot2, 210.0f, 38.0f)) g_diff_idx++;
-
-                  Rect(wx + 460.0f, by_bot2, 195.0f, 38.0f, sw, sh, 0.14f, 0.14f, 0.18f, 0.92f);
-                  DrawText("SLENDRINA", wx + 485.0f, by_bot2 + 11.0f, 1.95f, sw, sh, 1.0f, 1.0f, 1.0f);
-                  if (click && ClickIn(cx, cy, wx + 460.0f, by_bot2, 195.0f, 38.0f)) sum_slendrina = !sum_slendrina;
-
-                  DrawCursor(cx, cy, sw, sh);
-              }
-
-              glBindVertexArray(prev_vao);
-              glBindBuffer(GL_ARRAY_BUFFER, prev_abuf);
-              glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, prev_ebuf);
-              glUseProgram(prev_prog);
-              if (!prev_blend) glDisable(GL_BLEND);
-              if (prev_depth) glEnable(GL_DEPTH_TEST);
-              if (prev_cull) glEnable(GL_CULL_FACE);
-          
-
-                // === КАРТОЧКА RUN SUMMARY (КЛАВИША 0) ===
-                 if (g_summary_open) {
-                  float rw = 420.0f, rh = 330.0f, rx = (sw - rw) * 0.5f, ry = (sh - rh) * 0.5f;
-                  Rect(rx, ry, rw, rh, sw, sh, 0.25f, 0.04f, 0.04f, 0.88f);
-                  RectBorder(rx, ry, rw, rh, 2.0f, sw, sh, 0.90f, 0.25f, 0.25f, 0.95f);
-                  DrawText("RUN SUMMARY", rx + 115.0f, ry + 18.0f, 2.6f, sw, sh, 1.0f, 1.0f, 1.0f);
-
-                  int mins = (int)(g_run_sec / 60.0);
-                  double rem = g_run_sec - mins * 60.0;
-                  const char* exits[3] = { "DOOR", "CAR", "SEWER" };
-                  const char* diffs[4] = { "EASY", "NORMAL", "HARD", "EXTREME" };
-                  char l1[64], l2[64], l3[64], l4[64], l5[64];
-                  snprintf(l1, sizeof(l1), "FINAL TIME: %02d:%06.3f", mins, rem);
-                  snprintf(l2, sizeof(l2), "EXIT: %s", exits[g_exit_idx % 3]);
-                  snprintf(l3, sizeof(l3), "DIFFICULTY: %s", diffs[g_diff_idx % 4]);
-                  snprintf(l4, sizeof(l4), "SEED: %d  PRESET: HOLLOW", g_seed_val);
-                  snprintf(l5, sizeof(l5), "GRANNY:%s GRANDPA:%s SLEND:%s", sum_granny ? "ON" : "OFF", sum_grandpa ? "ON" : "OFF", sum_slendrina ? "ON" : "OFF");
-
-                  DrawText(l1, rx + 26.0f, ry + 68.0f, 2.1f, sw, sh, 1.0f, 0.92f, 0.45f);
-                  DrawText(l2, rx + 26.0f, ry + 106.0f, 2.1f, sw, sh, 1.0f, 1.0f, 1.0f);
-                  DrawText(l3, rx + 26.0f, ry + 144.0f, 2.1f, sw, sh, 1.0f, 1.0f, 1.0f);
-                  DrawText(l4, rx + 26.0f, ry + 182.0f, 2.0f, sw, sh, 1.0f, 1.0f, 1.0f);
-                  DrawText(l5, rx + 26.0f, ry + 220.0f, 1.8f, sw, sh, 0.90f, 0.90f, 0.90f);
-                  DrawText("PRESS 0 TO CLOSE", rx + 115.0f, ry + 286.0f, 1.9f, sw, sh, 0.85f, 0.85f, 0.85f);
-              }
-
-              // === ОКНО RESHADE + СПИДРАН НАСТРОЙКИ НА TAB ===
-              if (g_reshade_open) {
-                  float cx = g_cur_x, cy = g_cur_y;
-                  bool click = (fn_mbtndown ? fn_mbtndown(0) : false);
-                  float wx = 25.0f, wy = 35.0f, ww = 680.0f, wh = 400.0f;
-                  Rect(wx, wy, ww, wh, sw, sh, 0.03f, 0.03f, 0.04f, 0.94f);
-                  DrawText("RESHADE & SPEEDRUN (TAB TO CLOSE)", wx + 20.0f, wy + 16.0f, 2.2f, sw, sh, 1.0f, 1.0f, 1.0f);
-
-                  const char* names[10] = {
-                      "HOLLOW BRIGHT", "MAGIC BLOOM", "BUBBLES", "SHOTGUN GLOW", "SNOW / DUST",
-                      "LENS FLARE", "LIGHT STREAKS", "SUN GLARE", "PRISM HALO", "FIREFLIES"
-                  };
-                  bool* vals[10] = {
-                      &fx_hollow, &fx_bloom, &fx_bubbles, &fx_shotgun, &fx_dust,
-                      &fx_flare, &fx_streaks, &fx_sunglare, &fx_prism, &fx_fireflies
-                  };
-                  for (int i = 0; i < 10; i++) {
-                      int col = i / 5, row = i % 5;
-                      float bx = wx + 20.0f + col * 325.0f;
-                      float by = wy + 55.0f + row * 46.0f;
-                      bool active = *vals[i];
-                      Rect(bx, by, 310.0f, 38.0f, sw, sh, active ? 0.22f : 0.11f, active ? 0.36f : 0.11f, active ? 0.25f : 0.13f, 0.92f);
-                      char line[48];
-                      snprintf(line, sizeof(line), "%s: %s", names[i], active ? "ON" : "OFF");
-                      DrawText(line, bx + 14.0f, by + 11.0f, 1.95f, sw, sh, 1.0f, 1.0f, 1.0f);
-                      if (click && ClickIn(cx, cy, bx, by, 310.0f, 38.0f)) *vals[i] = !(*vals[i]);
-                  }
-
-                  float by_bot = wy + 295.0f;
-                  Rect(wx + 20.0f, by_bot, 200.0f, 38.0f, sw, sh, g_fov105 ? 0.25f : 0.12f, g_fov105 ? 0.35f : 0.12f, 0.15f, 0.92f);
-                  DrawText(g_fov105 ? "FOV 105: ON" : "FOV 105: OFF", wx + 34.0f, by_bot + 11.0f, 1.95f, sw, sh, 1.0f, 1.0f, 1.0f);
-                  if (click && ClickIn(cx, cy, wx + 20.0f, by_bot, 200.0f, 38.0f)) g_fov105 = !g_fov105;
-
-                  Rect(wx + 235.0f, by_bot, 210.0f, 38.0f, sw, sh, g_show_fps_seed ? 0.25f : 0.12f, g_show_fps_seed ? 0.35f : 0.12f, 0.15f, 0.92f);
-                  DrawText(g_show_fps_seed ? "FPS+SEED: ON" : "FPS+SEED: OFF", wx + 248.0f, by_bot + 11.0f, 1.95f, sw, sh, 1.0f, 1.0f, 1.0f);
-                  if (click && ClickIn(cx, cy, wx + 235.0f, by_bot, 210.0f, 38.0f)) g_show_fps_seed = !g_show_fps_seed;
-
-                  Rect(wx + 460.0f, by_bot, 195.0f, 38.0f, sw, sh, 0.35f, 0.12f, 0.12f, 0.92f);
-                  DrawText("SUMMARY (0)", wx + 478.0f, by_bot + 11.0f, 1.95f, sw, sh, 1.0f, 1.0f, 1.0f);
-                  if (click && ClickIn(cx, cy, wx + 460.0f, by_bot, 195.0f, 38.0f)) { g_summary_open = !g_summary_open; g_reshade_open = false; }
-
-                  float by_bot2 = wy + 344.0f;
-                  const char* exits[3] = { "DOOR", "CAR", "SEWER" };
-                  const char* diffs[4] = { "EASY", "NORMAL", "HARD", "EXTREME" };
-                  char eb[32], db[32];
-                  snprintf(eb, sizeof(eb), "EXIT: %s", exits[g_exit_idx % 3]);
-                  snprintf(db, sizeof(db), "DIFF: %s", diffs[g_diff_idx % 4]);
-                  Rect(wx + 20.0f, by_bot2, 200.0f, 38.0f, sw, sh, 0.14f, 0.14f, 0.18f, 0.92f);
-                  DrawText(eb, wx + 34.0f, by_bot2 + 11.0f, 1.95f, sw, sh, 1.0f, 1.0f, 1.0f);
-                  if (click && ClickIn(cx, cy, wx + 20.0f, by_bot2, 200.0f, 38.0f)) g_exit_idx++;
-
-                  Rect(wx + 235.0f, by_bot2, 210.0f, 38.0f, sw, sh, 0.14f, 0.14f, 0.18f, 0.92f);
-                  DrawText(db, wx + 248.0f, by_bot2 + 11.0f, 1.95f, sw, sh, 1.0f, 1.0f, 1.0f);
-                  if (click && ClickIn(cx, cy, wx + 235.0f, by_bot2, 210.0f, 38.0f)) g_diff_idx++;
-
-                  Rect(wx + 460.0f, by_bot2, 195.0f, 38.0f, sw, sh, 0.14f, 0.14f, 0.18f, 0.92f);
-                  DrawText("SLENDRINA", wx + 485.0f, by_bot2 + 11.0f, 1.95f, sw, sh, 1.0f, 1.0f, 1.0f);
-                                    if (click && ClickIn(cx, cy, wx + 460.0f, by_bot2, 195.0f, 38.0f)) sum_slendrina = !sum_slendrina;
-
-
-      
-              DrawCursor(cx, cy, sw, sh);
-              }
-          }
-
-          typedef EGLBoolean (*t_eglSwapBuffers)(EGLDisplay, EGLSurface);
-          static t_eglSwapBuffers orig_eglSwapBuffers = nullptr;
-
-     
-          typedef void (*t_unity_upd)(void*);
-          static t_unity_upd orig_fov_upd = nullptr;
-
-          static void ExpandFovSlider() {
-              if (!h_il2cpp || !g_fov105) return;
-              auto ric = (t_res_ic)dlsym(h_il2cpp, "il2cpp_resolve_icall");
-              auto str_new = (t_str_new)dlsym(h_il2cpp, "il2cpp_string_new");
-              if (!ric || !str_new) return;
-              auto fn_type = (t_type_get)ric("System.Type::GetType(System.String)");
-              auto fn_find_all = (t_find_objs)ric("UnityEngine.Object::FindObjectsOfType(System.Type,System.Boolean)");
-              void* t_slider = fn_type ? fn_type(str_new("UnityEngine.UI.Slider, UnityEngine.UI")) : nullptr;
-              auto fn_get_max = (t_sl_get_max)ric("UnityEngine.UI.Slider::get_maxValue()");
-              auto fn_set_max = (t_sl_set_max)ric("UnityEngine.UI.Slider::set_maxValue(System.Single)");
-              if (t_slider && fn_find_all && fn_get_max && fn_set_max) {
-                  Il2CppArray* sliders = fn_find_all(t_slider, false);
-                  if (sliders) {
-                      for (uintptr_t i = 0; i < sliders->max_length; i++) {
-                          void* sl = sliders->vector[i];
-                          if (sl && fabsf(fn_get_max(sl) - 95.0f) < 0.5f) fn_set_max(sl, 105.0f);
+              if (g_ShowReShade) {
+                  ImGui::SetNextWindowPos(ImVec2(width * 0.5f - 210.0f, height * 0.5f - 220.0f), ImGuiCond_FirstUseEver);
+                  ImGui::SetNextWindowSize(ImVec2(420.0f, 440.0f), ImGuiCond_FirstUseEver);
+                  if (ImGui::Begin("ReShade Pro & Visuals [TAB]", &g_ShowReShade)) {
+                      if (ImGui::BeginTabBar("MainTabs")) {
+                          if (ImGui::BeginTabItem("ReShade (10 FX)")) {
+                              for (int i = 0; i < 10; i++) {
+                                  ImGui::PushID(i);
+                                  ImGui::Checkbox(g_Effects[i].name, &g_Effects[i].enabled);
+                                  if (g_Effects[i].enabled) {
+                                      ImGui::SameLine(160);
+                                      ImGui::SetNextItemWidth(180);
+                                      ImGui::SliderFloat("##val", &g_Effects[i].intensity, 0.0f, 1.0f, "%.2f");
+                                  }
+                                  ImGui::PopID();
+                              }
+                              ImGui::EndTabItem();
+                          }
+                          if (ImGui::BeginTabItem("Visuals & Controls")) {
+                              ImGui::Text("Field of View (Max 105)");
+                              ImGui::SliderFloat("FOV", &g_CurrentFov, 60.0f, 105.0f, "%.0f");
+                              ImGui::Separator();
+                              ImGui::BulletText("[TAB] ReShade Menu");
+                              ImGui::BulletText("[7] Slow-Mo 0.2x: %s", g_SlowMo ? "ON" : "OFF");
+                              ImGui::BulletText("[0] Run Summary");
+                              ImGui::BulletText("[V] Instant Restart");
+                              ImGui::EndTabItem();
+                          }
+                          ImGui::EndTabBar();
                       }
                   }
+                  ImGui::End();
               }
+
+              if (g_ShowSummary) {
+                  ImGui::SetNextWindowPos(ImVec2(20.0f, 20.0f), ImGuiCond_Always);
+                  ImGui::SetNextWindowSize(ImVec2(260.0f, 130.0f), ImGuiCond_Always);
+                  ImGui::Begin("Run Summary", &g_ShowSummary, ImGuiWindowFlags_NoResize);
+                  ImGui::Text("Build Index: %d", Unity_GetBuildIndex ? Unity_GetBuildIndex() : -1);
+                  ImGui::Text("Time Scale: %.1fx", g_SlowMo ? 0.2f : 1.0f);
+                  ImGui::Text("Active FOV: %.0f", g_CurrentFov);
+                  ImGui::End();
+              }
+
+              ImGui::Render();
+              ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
           }
 
-          static void RunMainThreadLogic() {
-              if (!g_ready) return;
-              if (fn_key) {
-                  bool k_tab = fn_key(9);
-                  if (k_tab && !prev_tab) { g_reshade_open = !g_reshade_open; if (g_reshade_open) g_summary_open = false; }
-                  prev_tab = k_tab;
+          EGLBoolean (*orig_eglSwapBuffers)(EGLDisplay dpy, EGLSurface surface) = nullptr;
+          EGLBoolean hook_eglSwapBuffers(EGLDisplay dpy, EGLSurface surface) {
+              EGLint width = 0, height = 0;
+              eglQuerySurface(dpy, surface, EGL_WIDTH, &width);
+              eglQuerySurface(dpy, surface, EGL_HEIGHT, &height);
 
-                  bool k_zero = fn_key(48);
-                  if (k_zero && !prev_zero) { g_summary_open = !g_summary_open; if (g_summary_open) g_reshade_open = false; }
-                  prev_zero = k_zero;
-
-                  bool k_seven = fn_key(55);
-                  if (k_seven && !prev_seven) {
-                      g_slowmo = !g_slowmo;
-                      float ts = g_slowmo ? 0.2f : 1.0f;
-                      if (fn_tscale) fn_tscale(ts);
-                      if (fn_fdt) fn_fdt(0.02f * ts);
-                  }
-                  prev_seven = k_seven;
-
-                  bool k_v = fn_key(118);
-                  if (k_v && !prev_v) g_want_restart = true;
-                  prev_v = k_v;
+              if (!g_Initialized && width > 0 && height > 0) {
+                  ImGui::CreateContext();
+                  ImGui::StyleColorsDark();
+                  ImGui_ImplOpenGL3_Init("#version 300 es");
+                  g_Initialized = true;
               }
-
-              if (g_want_restart) {
-                  g_want_restart = false;
-                  g_slowmo = false;
-                  g_summary_open = false;
-                  g_run_sec = 0.0;
-                  if (fn_tscale) fn_tscale(1.0f);
-                  if (fn_fdt) fn_fdt(0.02f);
-                  if (fn_load_scene) fn_load_scene(1);
-              }
-
-              if (g_fov105) {
-                  ExpandFovSlider();
-                  if (fn_cam && fn_fov) {
-                      void* c = fn_cam();
-                      if (c) fn_fov(c, 105.0f);
-                  }
-              }
+              if (g_Initialized) RenderOverlayUI(width, height);
+              return orig_eglSwapBuffers(dpy, surface);
           }
 
-          static void my_fov_upd(void* self) {
-              if (orig_fov_upd) orig_fov_upd(self);
-              RunMainThreadLogic();
-          }
-
-          static void HookMainThread() {
-              if (g_main_hooked || !h_il2cpp) return;
-              auto get_asms = (t_get_asms)dlsym(h_il2cpp, "il2cpp_domain_get_assemblies");
-              auto asm_img = (t_asm_img)dlsym(h_il2cpp, "il2cpp_assembly_get_image");
-              auto cls_name = (t_cls_name)dlsym(h_il2cpp, "il2cpp_class_from_name");
-              auto cls_mth = (t_cls_mth)dlsym(h_il2cpp, "il2cpp_class_get_method_from_name");
-              auto dget = (t_dom_get)dlsym(h_il2cpp, "il2cpp_domain_get");
-              if (!get_asms || !asm_img || !cls_name || !cls_mth || !dget) return;
-              size_t cnt = 0;
-              void** asms = get_asms(&cnt);
-              for (size_t i = 0; i < cnt; i++) {
-                  void* img = asm_img(asms[i]);
-                  if (!img) continue;
-                  void* klass = cls_name(img, "", "Camera_FovSave");
-                  if (klass) {
-                      MethodInfo* m = cls_mth(klass, "Update", 0);
-                      if (!m) m = cls_mth(klass, "LateUpdate", 0);
-                      if (m && m->methodPointer) {
-                          orig_fov_upd = (t_unity_upd)m->methodPointer;
-                          m->methodPointer = (void*)my_fov_upd;
-                          g_main_hooked = true;
-                      }
-                      break;
-                  }
-              }
-          }
-
-          static EGLBoolean my_eglSwapBuffers(EGLDisplay dpy, EGLSurface surf) {
-              EGLint w = 0, h = 0;
-              eglQuerySurface(dpy, surf, EGL_WIDTH, &w);
-              eglQuerySurface(dpy, surf, EGL_HEIGHT, &h);
-
-              double now = NowSec();
-              if (g_last_ts == 0.0) { g_last_ts = now; g_fps_ts = now; }
-              double dt = now - g_last_ts;
-              g_last_ts = now;
-              if (!g_summary_open && dt > 0.0 && dt < 0.5) g_run_sec += dt * (g_slowmo ? 0.2 : 1.0);
-              g_frames++;
-              if (now - g_fps_ts >= 0.5) { g_fps = (int)(g_frames / (now - g_fps_ts)); g_frames = 0; g_fps_ts = now; }
-
-              if (!g_ready) {
-                  h_il2cpp = dlopen("libil2cpp.so", RTLD_NOLOAD);
-                  if (h_il2cpp) {
-                      auto dget = (t_dom_get)dlsym(h_il2cpp, "il2cpp_domain_get");
-                      auto tatt = (t_thr_att)dlsym(h_il2cpp, "il2cpp_thread_attach");
-                      auto ric = (t_res_ic)dlsym(h_il2cpp, "il2cpp_resolve_icall");
-                      if (dget && tatt && ric) {
-                          void* d = dget();
-                          if (d) tatt(d);
-                          fn_cam = (t_cam_main)ric("UnityEngine.Camera::get_main()");
-                          fn_fov = (t_cam_fov)ric("UnityEngine.Camera::set_fieldOfView(System.Single)");
-                          fn_tscale = (t_time_scale)ric("UnityEngine.Time::set_timeScale(System.Single)");
-                          fn_fdt = (t_fixed_dt)ric("UnityEngine.Time::set_fixedDeltaTime(System.Single)");
-                          fn_load_scene = (t_load_scene)ric("UnityEngine.SceneManagement.SceneManager::LoadScene(System.Int32)");
-                          fn_key = (t_key_int)ric("UnityEngine.Input::GetKeyInt(UnityEngine.KeyCode)");
-                          fn_mbtn = (t_mouse_btn)ric("UnityEngine.Input::GetMouseButton(System.Int32)");
-                          fn_mbtndown = (t_mouse_btn)ric("UnityEngine.Input::GetMouseButtonDown(System.Int32)");
-                          fn_axis = (t_get_axis)ric("UnityEngine.Input::GetAxis(System.String)");
-                          fn_mpos = (t_mouse_pos)ric("UnityEngine.Input::get_mousePosition_Injected(UnityEngine.Vector3&)");
-                          auto str_new = (t_str_new)dlsym(h_il2cpp, "il2cpp_string_new");
-                          if (str_new) { s_mx = str_new("Mouse X"); s_my = str_new("Mouse Y"); }
-                          g_ready = true;
-                      }
-                  }
+          void* InitThread(void*) {
+              sleep(3);
+              void* eglHandle = dlopen("libEGL.so", RTLD_NOW);
+              if (eglHandle) {
+                  void* swapAddr = dlsym(eglHandle, "eglSwapBuffers");
+                  if (swapAddr) DobbyHook(swapAddr, (void*)hook_eglSwapBuffers, (void**)&orig_eglSwapBuffers);
               }
 
-              if (g_ready) {
-                
-                  if (!g_main_hooked) RunMainThreadLogic();
-                  if (g_reshade_open && fn_mpos && w > 0 && h > 0) {
-                      Vec3 mp = {0, 0, 0};
-                      fn_mpos(&mp);
-                      if (mp.x > 1.0f || mp.y > 1.0f) { g_cur_x = mp.x; g_cur_y = (float)h - mp.y; }
-                      else if (fn_axis && s_mx && s_my) {
-                          g_cur_x += fn_axis(s_mx) * 12.0f;
-                          g_cur_y -= fn_axis(s_my) * 12.0f;
-                          if (g_cur_x < 0) g_cur_x = 0; if (g_cur_x > w) g_cur_x = (float)w;
-                          if (g_cur_y < 0) g_cur_y = 0; if (g_cur_y > h) g_cur_y = (float)h;
-                      }
-                  }
+              void* androidHandle = dlopen("libandroid.so", RTLD_NOW);
+              if (androidHandle) {
+                  void* inputAddr = dlsym(androidHandle, "AInputQueue_getEvent");
+                  if (inputAddr) DobbyHook(inputAddr, (void*)hook_AInputQueue_getEvent, (void**)&orig_AInputQueue_getEvent);
               }
 
-              if (w > 0 && h > 0) RenderHUD((float)w, (float)h);
-              return orig_eglSwapBuffers ? orig_eglSwapBuffers(dpy, surf) : EGL_TRUE;
-          }
+              void* il2cppHandle = nullptr;
+              while (!il2cppHandle) {
+                  il2cppHandle = dlopen("libil2cpp.so", RTLD_NOW);
+                  usleep(200000);
+              }
 
-          static void HookGot() {
-              dl_iterate_phdr([](struct dl_phdr_info* info, size_t, void*) -> int {
-                  if (!info->dlpi_name || !strstr(info->dlpi_name, "libunity.so")) return 0;
-                  const Elf64_Dyn* dyn = nullptr;
-                  for (int i = 0; i < info->dlpi_phnum; i++) if (info->dlpi_phdr[i].p_type == PT_DYNAMIC) dyn = (const Elf64_Dyn*)(info->dlpi_addr + info->dlpi_phdr[i].p_vaddr);
-                  if (!dyn) return 0;
-                  const Elf64_Sym* symtab = nullptr; const char* strtab = nullptr; const Elf64_Rela* jmprel = nullptr; size_t pltrelsz = 0;
-                  for (; dyn->d_tag != DT_NULL; dyn++) {
-                      if (dyn->d_tag == DT_SYMTAB) symtab = (const Elf64_Sym*)(info->dlpi_addr + dyn->d_un.d_ptr);
-                      else if (dyn->d_tag == DT_STRTAB) strtab = (const char*)(info->dlpi_addr + dyn->d_un.d_ptr);
-                      else if (dyn->d_tag == DT_JMPREL) jmprel = (const Elf64_Rela*)(info->dlpi_addr + dyn->d_un.d_ptr);
-                      else if (dyn->d_tag == DT_PLTRELSZ) pltrelsz = dyn->d_un.d_val;
-                  }
-                  if (!symtab || !strtab || !jmprel) return 0;
-                  for (size_t i = 0; i < pltrelsz / sizeof(Elf64_Rela); i++) {
-                      const char* name = strtab + symtab[ELF64_R_SYM(jmprel[i].r_info)].st_name;
-                      if (strcmp(name, "eglSwapBuffers") == 0) {
-                          void** got = (void**)(info->dlpi_addr + jmprel[i].r_offset);
-                          mprotect((void*)((uintptr_t)got & ~4095UL), 4096, PROT_READ | PROT_WRITE);
-                          orig_eglSwapBuffers = (t_eglSwapBuffers)(*got); *got = (void*)my_eglSwapBuffers;
-                      }
-                  }
-                  return 1;
-              }, nullptr);
-          }
+              il2cpp_resolve_icall = (il2cpp_resolve_icall_t)dlsym(il2cppHandle, "il2cpp_resolve_icall");
+              if (il2cpp_resolve_icall) {
+                  Unity_SetTimeScale = (set_timeScale_t)il2cpp_resolve_icall("UnityEngine.Time::set_timeScale(System.Single)");
+                  Unity_GetBuildIndex = (get_buildIndex_t)il2cpp_resolve_icall("UnityEngine.SceneManagement.SceneManager::GetActiveScene_Injected");
+                  Unity_LoadScene = (load_scene_t)il2cpp_resolve_icall("UnityEngine.SceneManagement.SceneManager::LoadScene(System.Int32)");
+              }
 
-          static void* InitThread(void*) {
-              while (!dlopen("libunity.so", RTLD_NOLOAD)) usleep(50000);
-              usleep(200000);
-              HookGot();
+              void* fovUpdateSym = dlsym(il2cppHandle, "Camera_FovSave_Update");
+              if (fovUpdateSym) {
+                  DobbyHook(fovUpdateSym, (void*)hook_Camera_FovSave_Update, (void**)&orig_Camera_FovSave_Update);
+              }
               return nullptr;
           }
 
-          __attribute__((constructor))
-          static void OnLoad() { pthread_t t; pthread_create(&t, nullptr, InitThread, nullptr); }
+          extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* reserved) {
+              pthread_t pt;
+              pthread_create(&pt, nullptr, InitThread, nullptr);
+
+              void* origLib = dlopen("libmain_orig.so", RTLD_NOW);
+              if (origLib) {
+                  typedef jint (*JNI_OnLoad_t)(JavaVM*, void*);
+                  auto origOnLoad = (JNI_OnLoad_t)dlsym(origLib, "JNI_OnLoad");
+                  if (origOnLoad) return origOnLoad(vm, reserved);
+              }
+              return JNI_VERSION_1_6;
+          }
           EOF
 
-      - name: Compile Proxy libmain.so
-        run: |
-          NDK_CLANG=$(find /usr/local/lib/android/sdk/ndk -name "aarch64-linux-android24-clang++" | head -n 1)
-          $NDK_CLANG -shared -fPIC -O2 -std=c++17 -static-libstdc++ mod.cpp -o libmain.so -llog -lEGL -lGLESv3 -ldl
+          export ANDROID_NDK_HOME=$ANDROID_HOME/ndk/${{ env.NDK_VERSION }}
+          cmake -S mod_src -B build-arm64 \
+            -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-24 \
+            -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-arm64 -j$(nproc)
 
-      - name: Repack & Sign APK
-        run: |
-          mkdir -p apk_work
-          unzip -q base.apk -d apk_work
-          cp orig_lib/lib/arm64-v8a/libmain.so apk_work/lib/arm64-v8a/libmain_orig.so
-          cp libmain.so apk_work/lib/arm64-v8a/libmain.so
-          rm -rf apk_work/META-INF
-          cd apk_work && zip -0 -qr ../unsigned.apk . && cd ..
-          U1="https://github.com"
-          wget -q "${U1}/patrickfav/uber-apk-signer/releases/download/v1.3.0/uber-apk-signer-1.3.0.jar"
-          java -jar uber-apk-signer-1.3.0.jar -a unsigned.apk -o signed_apk
+          apktool d base.apk -o decompiled_apk -f
+          if [ -f "decompiled_apk/lib/arm64-v8a/libmain.so" ]; then
+            mv decompiled_apk/lib/arm64-v8a/libmain.so decompiled_apk/lib/arm64-v8a/libmain_orig.so
+          fi
+          cp build-arm64/libmain.so decompiled_apk/lib/arm64-v8a/libmain.so
+          sed -i 's/android:extractNativeLibs="false"/android:extractNativeLibs="true"/g' decompiled_apk/AndroidManifest.xml
 
-      - name: Upload Ready APK
+          apktool b decompiled_apk -o unsigned.apk
+          $ANDROID_HOME/build-tools/${{ env.BUILD_TOOLS_VERSION }}/zipalign -v -p 4 unsigned.apk aligned.apk
+          keytool -genkey -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          $ANDROID_HOME/build-tools/${{ env.BUILD_TOOLS_VERSION }}/apksigner sign \
+            --ks debug.keystore \
+            --ks-pass pass:android \
+            --key-pass pass:android \
+            --out Granny_Legacy_Pro_Signed.apk \
+            aligned.apk
+
+      - name: Upload Final APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: GMM-Legacy-Pro-APK
-          path: signed_apk/*.apk
+          name: Granny-Legacy-Pro-APK
+          path: Granny_Legacy_Pro_Signed.apk
