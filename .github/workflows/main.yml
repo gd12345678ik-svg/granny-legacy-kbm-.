@@ -542,3 +542,22 @@ jobs:
               return JNI_VERSION_1_6;
           }
           EOF
+      - name: Compile libmain.so and Repack APK
+        run: |
+          export ANDROID_NDK_HOME=$ANDROID_HOME/ndk/${{ env.NDK_VERSION }}
+          cmake -S mod_src -B build-arm64 -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-24 -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-arm64 -j$(nproc)
+          apktool d -r base.apk -o decompiled_apk -f
+          mv decompiled_apk/lib/arm64-v8a/libmain.so decompiled_apk/lib/arm64-v8a/libmain_orig.so || true
+          cp build-arm64/libmain.so decompiled_apk/lib/arm64-v8a/libmain.so
+          sed -i 's/android:extractNativeLibs="false"/android:extractNativeLibs="true"/g' decompiled_apk/AndroidManifest.xml
+          apktool b --use-aapt2 decompiled_apk -o unsigned.apk
+          $ANDROID_HOME/build-tools/${{ env.BUILD_TOOLS_VERSION }}/zipalign -v -p 4 unsigned.apk aligned.apk
+          keytool -genkey -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          $ANDROID_HOME/build-tools/${{ env.BUILD_TOOLS_VERSION }}/apksigner sign --ks debug.keystore --ks-pass pass:android --key-pass pass:android --out Granny_Legacy_Pro_Signed.apk aligned.apk
+
+      - name: Upload Final APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Granny-Legacy-Pro-APK
+          path: Granny_Legacy_Pro_Signed.apk
