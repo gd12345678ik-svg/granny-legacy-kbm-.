@@ -11,18 +11,18 @@ jobs:
       - name: Install Tools
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq unzip wget
+          sudo apt-get install -y -qq p7zip-full wget
 
       - name: Dump IL2CPP Classes
         run: |
           pip install -q gdown
           gdown 1Pi9xv8TTPZh_wVIEty2zdBUq_dnKplBp -O base.apk
-          unzip -q base.apk -d dump_in || true
+          7z x -y base.apk -odump_in > /dev/null
           SO=$(find dump_in -name "libil2cpp.so" | head -n 1)
           META=$(find dump_in -name "global-metadata.dat" | head -n 1)
           U1="https://github.com"
           wget -q "${U1}/Perfare/Il2CppDumper/releases/download/v6.7.46/Il2CppDumper-net6-linux-v6.7.46.zip"
-          unzip -q Il2CppDumper-net6-linux-v6.7.46.zip -d dumper
+          7z x -y Il2CppDumper-net6-linux-v6.7.46.zip -odumper > /dev/null
           chmod +x dumper/Il2CppDumper
           DOTNET_ROLL_FORWARD=Major ./dumper/Il2CppDumper "$SO" "$META" dump_out
           grep -B 10 -A 10 -E "BeginEscape|ApplySeed|ApplyPreset|BGRestart|CamFov" dump_out/dump.cs | head -n 110
