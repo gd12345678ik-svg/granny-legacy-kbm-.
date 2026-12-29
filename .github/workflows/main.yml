@@ -16,19 +16,13 @@ jobs:
         run: |
           pip install -q gdown
           gdown 1Fieh976vrApGH2xCjPYqIOaNApz4p5oD -O check.apk
-          unzip -q check.apk "lib/arm64-v8a/libil2cpp.so" "assets/bin/Data/Managed/Metadata/global-metadata.dat" -d dump_in
-          U1="https://github.com"
-          wget -q "${U1}/Perfare/Il2CppDumper/releases/download/v6.7.46/Il2CppDumper-net6-linux-v6.7.46.zip"
-          unzip -q Il2CppDumper-net6-linux-v6.7.46.zip -d dumper
-          chmod +x dumper/Il2CppDumper
-          ./dumper/Il2CppDumper dump_in/lib/arm64-v8a/libil2cpp.so dump_in/assets/bin/Data/Managed/Metadata/global-metadata.dat dump_out
-          grep -E "class |void |float " dump_out/dump.cs | grep -iE "player|crouch|drop|pickup|take|car|drive|fov|slider|touch|hud|menu|granny" > dump_out/found_methods.txt
+          mkdir -p dump_in dump_out
+          unzip -q check.apk -d dump_in
+          find dump_in -type f > dump_out/files.txt
+          META=$(find dump_in -name "*metadata*" | head -n 1)
+          SO=$(find dump_in -name "libil2cpp.so" | head -n 1)
+          strings -n 4 "$META" "$SO" | grep -iE "Player|Crouch|Drop|Pickup|Take|Car|Drive|FOV|FieldOfView|Slider|Touch|Button|Menu|Granny" | sort -u > dump_out/found_methods.txt
 
-      - name: Upload Found Methods
-        uses: actions/upload-artifact@v4
-        with:
-          name: GrannyLegacy-Methods
-          path: dump_out/found_methods.txt
       - name: Download Base APK & Write Full C++ Mod
         run: |
           pip install -q gdown
