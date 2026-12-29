@@ -17,10 +17,12 @@ jobs:
         run: |
           pip install -q gdown
           gdown 1Pi9xv8TTPZh_wVIEty2zdBUq_dnKplBp -O base.apk
-          unzip -q base.apk "lib/arm64-v8a/libil2cpp.so" "assets/bin/Data/Managed/Metadata/global-metadata.dat" -d dump_in
+          unzip -q base.apk -d dump_in
+          SO=$(find dump_in -name "libil2cpp.so" | head -n 1)
+          META=$(find dump_in -name "global-metadata.dat" | head -n 1)
           U1="https://github.com"
           wget -q "${U1}/Perfare/Il2CppDumper/releases/download/v6.7.46/Il2CppDumper-net6-linux-v6.7.46.zip"
           unzip -q Il2CppDumper-net6-linux-v6.7.46.zip -d dumper
           chmod +x dumper/Il2CppDumper
-          DOTNET_ROLL_FORWARD=Major ./dumper/Il2CppDumper dump_in/lib/arm64-v8a/libil2cpp.so dump_in/assets/bin/Data/Managed/Metadata/global-metadata.dat dump_out
+          DOTNET_ROLL_FORWARD=Major ./dumper/Il2CppDumper "$SO" "$META" dump_out
           grep -B 10 -A 10 -E "BeginEscape|ApplySeed|ApplyPreset|BGRestart|CamFov" dump_out/dump.cs | head -n 110
