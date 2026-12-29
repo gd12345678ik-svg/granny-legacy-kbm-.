@@ -472,7 +472,7 @@ jobs:
               if (!prev_blend) glDisable(GL_BLEND);
               if (prev_depth) glEnable(GL_DEPTH_TEST);
               if (prev_cull) glEnable(GL_CULL_FACE);
-          }
+          
 
                 // === КАРТОЧКА RUN SUMMARY (КЛАВИША 0) ===
                  if (g_summary_open) {
