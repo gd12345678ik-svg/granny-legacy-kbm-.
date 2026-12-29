@@ -557,11 +557,17 @@ jobs:
 
                   Rect(wx + 460.0f, by_bot2, 195.0f, 38.0f, sw, sh, 0.14f, 0.14f, 0.18f, 0.92f);
                   DrawText("SLENDRINA", wx + 485.0f, by_bot2 + 11.0f, 1.95f, sw, sh, 1.0f, 1.0f, 1.0f);
-                  if (click && ClickIn(cx, cy, wx + 460.0f, by_bot2, 195.0f, 38.0f)) sum_slendrina = !sum_slendrina;
+                  if (click && ClickIn(cx, cy, wx + 460.0f, by_bot2, 195.0f, 38.0f)) sum_slendslendondori = !sum_slendrina;
 
-                  DrawCursor(cx, cy, sw, sh);
+      
+              DrawCursor(cx, cy, sw, sh);
+              }
+          }
 
+          typedef EGLBoolean (*t_eglSwapBuffers)(EGLDisplay, EGLSurface);
           static t_eglSwapBuffers orig_eglSwapBuffers = nullptr;
+
+     
           typedef void (*t_unity_upd)(void*);
           static t_unity_upd orig_fov_upd = nullptr;
 
