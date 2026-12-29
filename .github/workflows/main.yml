@@ -709,7 +709,7 @@ jobs:
               }
 
               if (g_ready) {
-                  HookMainThread();
+                
                   if (!g_main_hooked) RunMainThreadLogic();
                   if (g_reshade_open && fn_mpos && w > 0 && h > 0) {
                       Vec3 mp = {0, 0, 0};
