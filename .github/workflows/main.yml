@@ -12,7 +12,23 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq zip unzip wget default-jdk
+      - name: Dump IL2CPP Methods
+        run: |
+          pip install -q gdown
+          gdown 1Fieh976vrApGH2xCjPYqIOaNApz4p5oD -O check.apk
+          unzip -q check.apk "lib/arm64-v8a/libil2cpp.so" "assets/bin/Data/Managed/Metadata/global-metadata.dat" -d dump_in
+          U1="https://github.com"
+          wget -q "${U1}/Perfare/Il2CppDumper/releases/download/v6.7.46/Il2CppDumper-net6-linux-v6.7.46.zip"
+          unzip -q Il2CppDumper-net6-linux-v6.7.46.zip -d dumper
+          chmod +x dumper/Il2CppDumper
+          ./dumper/Il2CppDumper dump_in/lib/arm64-v8a/libil2cpp.so dump_in/assets/bin/Data/Managed/Metadata/global-metadata.dat dump_out
+          grep -E "class |void |float " dump_out/dump.cs | grep -iE "player|crouch|drop|pickup|take|car|drive|fov|slider|touch|hud|menu|granny" > dump_out/found_methods.txt
 
+      - name: Upload Found Methods
+        uses: actions/upload-artifact@v4
+        with:
+          name: GrannyLegacy-Methods
+          path: dump_out/found_methods.txt
       - name: Download Base APK & Write Full C++ Mod
         run: |
           pip install -q gdown
