@@ -343,6 +343,118 @@ jobs:
           }
 
           static void HookGot() {
+                    static EGLBoolean my_eglSwapBuffers(EGLDisplay dpy, EGLSurface surf) {
+              EGLint w = 0, h = 0;
+              eglQuerySurface(dpy, surf, EGL_WIDTH, &w);
+              eglQuerySurface(dpy, surf, EGL_HEIGHT, &h);
+
+              if (!g_ready) {
+                  h_il2cpp = dlopen("libil2cpp.so", RTLD_NOLOAD);
+                  if (h_il2cpp) {
+                      auto dget = (t_dom_get)dlsym(h_il2cpp, "il2cpp_domain_get");
+                      auto tatt = (t_thr_att)dlsym(h_il2cpp, "il2cpp_thread_attach");
+                      auto ric = (t_res_ic)dlsym(h_il2cpp, "il2cpp_resolve_icall");
+                      if (dget && tatt && ric) {
+                          void* d = dget();
+                          if (d) tatt(d);
+                          fn_cam = (t_cam_main)ric("UnityEngine.Camera::get_main()");
+                          fn_fov = (t_cam_fov)ric("UnityEngine.Camera::set_fieldOfView(System.Single)");
+                          fn_trans = (t_comp_trans)ric("UnityEngine.Component::get_transform()");
+                          fn_get_pos = (t_trans_get_pos)ric("UnityEngine.Transform::get_position_Injected(UnityEngine.Vector3&)");
+                          fn_set_pos = (t_trans_set_pos)ric("UnityEngine.Transform::set_position_Injected(UnityEngine.Vector3&)");
+                          fn_set_rot = (t_trans_set_rot)ric("UnityEngine.Transform::set_rotation_Injected(UnityEngine.Quaternion&)");
+                          fn_tscale = (t_time_scale)ric("UnityEngine.Time::set_timeScale(System.Single)");
+                          fn_dt = (t_time_dt)ric("UnityEngine.Time::get_deltaTime()");
+                          fn_load_scene = (t_load_scene)ric("UnityEngine.SceneManagement.SceneManager::LoadScene(System.Int32)");
+                          fn_key = (t_key_int)ric("UnityEngine.Input::GetKeyInt(UnityEngine.KeyCode)");
+                          fn_keydown = (t_key_int)ric("UnityEngine.Input::GetKeyDownInt(UnityEngine.KeyCode)");
+                          fn_mbtn = (t_mouse_btn)ric("UnityEngine.Input::GetMouseButton(System.Int32)");
+                          fn_mbtndown = (t_mouse_btn)ric("UnityEngine.Input::GetMouseButtonDown(System.Int32)");
+                          fn_axis = (t_get_axis)ric("UnityEngine.Input::GetAxis(System.String)");
+                          fn_mpos = (t_mouse_pos)ric("UnityEngine.Input::get_mousePosition_Injected(UnityEngine.Vector3&)");
+                          auto str_new = (t_str_new)dlsym(h_il2cpp, "il2cpp_string_new");
+                          if (str_new) { s_mx = str_new("Mouse X"); s_my = str_new("Mouse Y"); }
+                          g_ready = true;
+                      }
+                  }
+              }
+
+              bool in_game = false;
+              if (g_ready && fn_cam) {
+                  void* c = fn_cam();
+                  if (c && fn_trans && fn_get_pos) {
+                      Vec3 p = {0, 0, 0};
+                      fn_get_pos(fn_trans(c), &p);
+                      in_game = (fabsf(p.y) > 0.1f && (fabsf(p.x) > 0.05f || fabsf(p.z) > 0.05f));
+                  }
+              }
+
+              bool p_crouch = false, p_drop = false, p_use = false;
+              if (g_ready) {
+                  if (fn_mpos && w > 0 && h > 0) {
+                      Vec3 mp = {0, 0, 0};
+                      fn_mpos(&mp);
+                      if (mp.x > 1.0f || mp.y > 1.0f) { g_cur_x = mp.x; g_cur_y = (float)h - mp.y; }
+                      else if (fn_axis && s_mx && s_my) {
+                          g_cur_x += fn_axis(s_mx) * 12.0f;
+                          g_cur_y -= fn_axis(s_my) * 12.0f;
+                          if (g_cur_x < 0) g_cur_x = 0; if (g_cur_x > w) g_cur_x = (float)w;
+                          if (g_cur_y < 0) g_cur_y = 0; if (g_cur_y > h) g_cur_y = (float)h;
+                      }
+                  }
+
+                  if (fn_keydown) {
+                      if (fn_keydown(27) && in_game) { g_pause_open = !g_pause_open; if (g_pause_open) g_reshade_open = false; if (fn_tscale) fn_tscale(g_pause_open ? 0.0f : 1.0f); }
+                      if (fn_keydown(9) && in_game && !g_pause_open) g_reshade_open = !g_reshade_open;
+                      if (fn_keydown(k_crouch) && in_game && !g_pause_open) { g_crouching = !g_crouching; p_crouch = true; }
+                      if (fn_keydown(k_faststand) && in_game && !g_pause_open && g_crouching) { g_crouching = false; p_crouch = true; }
+                      if (fn_keydown(k_drop) && in_game && !g_pause_open) p_drop = true;
+                      if (fn_keydown(k_restart) && in_game && !g_pause_open && fn_load_scene) fn_load_scene(1);
+                  }
+                  if (fn_mbtndown && fn_mbtndown(0) && in_game && !g_pause_open && !g_reshade_open) p_use = true;
+                  ProcessSceneUI(in_game, p_crouch, p_drop, p_use);
+              }
+
+              if (g_ready && fn_cam && fn_fov) {
+                  void* c = fn_cam();
+                  if (c) {
+                      fn_fov(c, in_game ? g_fov : 60.0f);
+                      if (in_game && fn_trans && fn_get_pos && fn_set_pos && fn_set_rot && !g_pause_open && !g_reshade_open) {
+                          void* tr = fn_trans(c);
+                          if (tr) {
+                              if (fn_axis && s_mx && s_my) {
+                                  g_rot_y += fn_axis(s_mx) * g_sens * 2.0f;
+                                  g_rot_x -= fn_axis(s_my) * g_sens * 2.0f;
+                                  if (g_rot_x > 85.0f) g_rot_x = 85.0f;
+                                  if (g_rot_x < -85.0f) g_rot_x = -85.0f;
+                              }
+                              Quat q = EulerToQuat(g_rot_x, g_rot_y);
+                              fn_set_rot(tr, &q);
+
+                              float fwd = ((fn_key && fn_key(k_fwd)) ? 1.0f : 0.0f) - ((fn_key && fn_key(k_back)) ? 1.0f : 0.0f);
+                              float str = ((fn_key && fn_key(k_right)) ? 1.0f : 0.0f) - ((fn_key && fn_key(k_left)) ? 1.0f : 0.0f);
+                              Vec3 pos;
+                              fn_get_pos(tr, &pos);
+                              float target_y = g_crouching ? 0.85f : 1.65f;
+                              pos.y += (target_y - pos.y) * 0.25f;
+                              if (fwd != 0.0f || str != 0.0f) {
+                                  float yaw_rad = g_rot_y * 0.01745329f;
+                                  float dt = fn_dt ? fn_dt() : 0.016f;
+                                  float spd = (g_crouching ? 2.2f : 4.2f) * dt;
+                                  pos.x += (sinf(yaw_rad) * fwd + cosf(yaw_rad) * str) * spd;
+                                  pos.z += (cosf(yaw_rad) * fwd - sinf(yaw_rad) * str) * spd;
+                              }
+                              fn_set_pos(tr, &pos);
+                          }
+                      }
+                  }
+               
+
+              if (w > 0 && h > 0) RenderHUD((float)w, (float)h, in_game);
+              return orig_eglSwapBuffers ? orig_eglSwapBuffers(dpy, surf) : EGL_TRUE;
+          }
+          static void HookGot() {
+
               dl_iterate_phdr([](struct dl_phdr_info* info, size_t, void*) -> int {
                   if (!info->dlpi_name || !strstr(info->dlpi_name, "libunity.so")) return 0;
                   const Elf64_Dyn* dyn = nullptr;
