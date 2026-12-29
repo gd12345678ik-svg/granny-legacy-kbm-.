@@ -78,6 +78,7 @@ jobs:
           typedef void* (*il2cpp_assembly_get_image_t)(void*);
           typedef void* (*il2cpp_class_from_name_t)(void*, const char*, const char*);
           typedef MethodInfo* (*il2cpp_class_get_method_from_name_t)(void*, const char*, int);
+          typedef void* (*il2cpp_class_get_methods_t)(void*, void**);
           typedef void* (*il2cpp_resolve_icall_t)(const char*);
           typedef void* (*il2cpp_array_new_t)(void*, uintptr_t);
           typedef void* (*il2cpp_class_get_type_t)(void*);
@@ -91,6 +92,8 @@ jobs:
           typedef int (*IntFn_t)();
           typedef void (*set_timeScale_t)(float);
           typedef void (*LoadScene_t)(int);
+          typedef void (*LoadSceneStr_t)(void*);
+          typedef void* (*GetSceneName_t)(int);
           typedef void* (*get_main_camera_t)();
           typedef int (*GetAllCameras_t)(void*);
           typedef void (*set_fov_t)(void*, float);
@@ -107,6 +110,8 @@ jobs:
           static IntFn_t Unity_GetScreenHeight = nullptr;
           static set_timeScale_t Unity_SetTimeScale = nullptr;
           static LoadScene_t Unity_LoadScene = nullptr;
+          static LoadSceneStr_t Unity_LoadSceneStr = nullptr;
+          static GetSceneName_t Unity_GetSceneName = nullptr;
           static get_main_camera_t Unity_GetMainCamera = nullptr;
           static IntFn_t Unity_GetAllCamerasCount = nullptr;
           static GetAllCameras_t Unity_GetAllCameras = nullptr;
@@ -188,96 +193,12 @@ jobs:
               return ctx.ok;
           }
           EOF
-      - name: Append UI to main.cpp
-        run: |
-          cat << 'EOF' >> mod_src/main.cpp
-          void DrawOverlay(int w, int h) {
-              ImGuiIO& io = ImGui::GetIO();
-              io.DisplaySize = ImVec2((float)w, (float)h);
-              io.AddMousePosEvent(mX, mY);
-              io.AddMouseButtonEvent(0, mL);
-
-              ImGui_ImplOpenGL3_NewFrame();
-              ImGui::NewFrame();
-
-              ImDrawList* bg = ImGui::GetBackgroundDrawList();
-              if (g_FxBright && g_ValBright > 0.01f) {
-                  bg->AddRectFilled(ImVec2(0, 0), ImVec2((float)w, (float)h), IM_COL32(255, 255, 255, (int)(g_ValBright * 110.0f)));
-              }
-              if (g_FxYellow && g_ValYellow > 0.01f) {
-                  bg->AddRectFilled(ImVec2(0, 0), ImVec2((float)w, (float)h), IM_COL32(255, 215, 70, (int)(g_ValYellow * 120.0f)));
-              }
-              if (g_FxLight && g_ValLight > 0.01f) {
-                  bg->AddRectFilled(ImVec2(0, 0), ImVec2((float)w, (float)h), IM_COL32(210, 235, 255, (int)(g_ValLight * 115.0f)));
-              }
-
-              float hudW = 372.0f, hudH = 168.0f;
-              ImGui::SetNextWindowPos(ImVec2(w - hudW - 14.0f, h - hudH - 14.0f), ImGuiCond_Always);
-              ImGui::SetNextWindowSize(ImVec2(hudW, hudH), ImGuiCond_Always);
-              ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(3, 3));
-              ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(3, 3));
-              ImGui::Begin("##KbdMouseHUD", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoBackground);
-              ImGui::SetWindowFontScale(1.35f);
-
-              auto K = [](const char* txt, bool active, float kw) {
-                  ImGui::PushStyleColor(ImGuiCol_Button, active ? ImVec4(1.0f, 1.0f, 1.0f, 0.94f) : ImVec4(0.08f, 0.08f, 0.08f, 0.58f));
-                  ImGui::PushStyleColor(ImGuiCol_Text, active ? ImVec4(0.05f, 0.05f, 0.05f, 1.0f) : ImVec4(0.95f, 0.95f, 0.95f, 0.92f));
-                  ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.85f, 0.85f, 0.85f, 0.50f));
-                  ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.2f);
-                  ImGui::Button(txt, ImVec2(kw, 28.5f));
-                  ImGui::PopStyleVar();
-                  ImGui::PopStyleColor(3);
-              };
-
-              K("~",kTilde,30); ImGui::SameLine(); K("1",k1,33); ImGui::SameLine(); K("2",k2,33); ImGui::SameLine(); K("3",k3,33); ImGui::SameLine(); K("4",k4,33); ImGui::SameLine(); K("5",k5,33); ImGui::SameLine(); K("7",k7,33);
-              K("TAB",kTab,45); ImGui::SameLine(); K("Q",kQ,33); ImGui::SameLine(); K("W",kW,33); ImGui::SameLine(); K("E",kE,33); ImGui::SameLine(); K("R",kR,33); ImGui::SameLine(); K("T",kT,33);
-              K("CAPS",kCaps,54); ImGui::SameLine(); K("A",kA,33); ImGui::SameLine(); K("S",kS,33); ImGui::SameLine(); K("D",kD,33); ImGui::SameLine(); K("F",kF,33); ImGui::SameLine(); K("G",kG,33);
-              K("SHIFT",kShift,63); ImGui::SameLine(); K("Z",kZ,33); ImGui::SameLine(); K("X",kX,33); ImGui::SameLine(); K("C",kC,33); ImGui::SameLine(); K("V",kV,33); ImGui::SameLine(); K("B",kB,33);
-              K("CTRL",kCtrl,57); ImGui::SameLine(); K("ALT",kAlt,48); ImGui::SameLine(); K("SPACE",kSpace,129);
-
-              ImDrawList* dl = ImGui::GetWindowDrawList();
-              ImVec2 mp = ImVec2(w - 82.0f, h - 148.0f);
-              ImU32 colOff = IM_COL32(20, 20, 20, 150);
-              ImU32 colOn  = IM_COL32(255, 255, 255, 240);
-              ImU32 colBrd = IM_COL32(220, 220, 220, 140);
-              dl->AddRectFilled(mp, ImVec2(mp.x + 31, mp.y + 45), mL ? colOn : colOff, 8.0f, ImDrawFlags_RoundCornersTopLeft);
-              dl->AddRectFilled(ImVec2(mp.x + 33, mp.y), ImVec2(mp.x + 64, mp.y + 45), mR ? colOn : colOff, 8.0f, ImDrawFlags_RoundCornersTopRight);
-              dl->AddRectFilled(mp, ImVec2(mp.x + 64, mp.y + 108), colOff, 14.0f, ImDrawFlags_RoundCornersBottom);
-              dl->AddRect(mp, ImVec2(mp.x + 64, mp.y + 108), colBrd, 14.0f, 0, 1.5f);
-
-              ImGui::End();
-              ImGui::PopStyleVar(2);
-
-              if (g_ShowReShade) {
-                  ImGui::SetNextWindowPos(ImVec2(w * 0.5f - 210.0f, h * 0.5f - 135.0f), ImGuiCond_FirstUseEver);
-                  ImGui::SetNextWindowSize(ImVec2(420.0f, 270.0f), ImGuiCond_FirstUseEver);
-                  if (ImGui::Begin("ReShade Pro [TAB]", &g_ShowReShade)) {
-                      ImGui::SetWindowFontScale(1.25f);
-                      ImGui::SliderFloat("FOV", &g_Fov, 60.0f, 105.0f, "%.0f");
-                      ImGui::Separator();
-
-                      ImGui::Checkbox("Brightness", &g_FxBright);
-                      if (g_FxBright) { ImGui::SameLine(200); ImGui::SetNextItemWidth(190); ImGui::SliderFloat("##b", &g_ValBright, 0.0f, 1.0f, "%.2f"); }
-
-                      ImGui::Checkbox("Warm Yellow", &g_FxYellow);
-                      if (g_FxYellow) { ImGui::SameLine(200); ImGui::SetNextItemWidth(190); ImGui::SliderFloat("##y", &g_ValYellow, 0.0f, 1.0f, "%.2f"); }
-
-                      ImGui::Checkbox("Light Tint", &g_FxLight);
-                      if (g_FxLight) { ImGui::SameLine(200); ImGui::SetNextItemWidth(190); ImGui::SliderFloat("##l", &g_ValLight, 0.0f, 1.0f, "%.2f"); }
-                  }
-                  ImGui::End();
-              }
-
-              ImGui::Render();
-              ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
-          }
-          EOF
       - name: Append Main Thread Actions to main.cpp
         run: |
           cat << 'EOF' >> mod_src/main.cpp
           void PatchFovObjects(void* sysType, void* klass) {
               if (!sysType || !klass || !Unity_FindObjects || !fn_get_fields || !fn_field_offset) return;
-              void* arr = Unity_FindObjects(sysType, false);
+              void* arr = Unity_FindObjects(sysType, true);
               if (!arr) return;
               int len = *(int*)((uintptr_t)arr + 24);
               void** items = (void**)((uintptr_t)arr + 32);
@@ -305,24 +226,27 @@ jobs:
                   g_SlowMo = false;
                   if (Unity_SetTimeScale) Unity_SetTimeScale(1.0f);
 
-                  bool restarted = false;
                   if (g_BGRestartSysType && Game_BGRestart && Unity_FindObjects) {
-                      void* arr = Unity_FindObjects(g_BGRestartSysType, false);
+                      void* arr = Unity_FindObjects(g_BGRestartSysType, true);
                       if (arr) {
                           int len = *(int*)((uintptr_t)arr + 24);
                           void** items = (void**)((uintptr_t)arr + 32);
                           if (len > 0 && items[0]) {
                               Game_BGRestart(items[0]);
-                              restarted = true;
                           }
                       }
                   }
-                  if (!restarted && Unity_LoadScene && Unity_GetActiveScene && Unity_GetBuildIndex) {
+
+                  if (Unity_GetActiveScene && Unity_GetBuildIndex) {
                       Scene sc{0};
                       Unity_GetActiveScene(&sc);
                       int idx = Unity_GetBuildIndex(sc.m_Handle);
                       if (idx > 0) {
-                          Unity_LoadScene(idx);
+                          if (Unity_GetSceneName && Unity_LoadSceneStr) {
+                              void* sName = Unity_GetSceneName(sc.m_Handle);
+                              if (sName) Unity_LoadSceneStr(sName);
+                          }
+                          if (Unity_LoadScene) Unity_LoadScene(idx);
                       }
                   }
               }
@@ -332,7 +256,7 @@ jobs:
               }
 
               if (Unity_FindObjects && g_SliderSysType && Unity_SliderGetMax && Unity_SliderSetMax) {
-                  void* arr = Unity_FindObjects(g_SliderSysType, false);
+                  void* arr = Unity_FindObjects(g_SliderSysType, true);
                   if (arr) {
                       int len = *(int*)((uintptr_t)arr + 24);
                       void** items = (void**)((uintptr_t)arr + 32);
@@ -390,12 +314,15 @@ jobs:
               if (!funcPtr) return;
               uintptr_t addr = (uintptr_t)funcPtr;
               uintptr_t page = addr & ~(sysconf(_SC_PAGESIZE) - 1);
-              mprotect((void*)page, sysconf(_SC_PAGESIZE) * 2, PROT_READ | PROT_WRITE | PROT_EXEC);
+              mprotect((void*)page, sysconf(_SC_PAGESIZE) * 4, PROT_READ | PROT_WRITE | PROT_EXEC);
               uint32_t* ins = (uint32_t*)addr;
-              for (int i = 0; i < 120; i++) {
+              for (int i = 0; i < 250; i++) {
                   if (ins[i] == 0x42BE0000) ins[i] = 0x42D20000;
+                  if ((ins[i] & 0xFFFFFFE0) == 0x72A857C0) {
+                      ins[i] = (ins[i] & 0x0000001F) | 0x72A85A40;
+                  }
               }
-              __builtin___clear_cache((char*)addr, (char*)(addr + 480));
+              __builtin___clear_cache((char*)addr, (char*)(addr + 1000));
           }
 
           void* SafeWorkerThread(void*) {
@@ -413,6 +340,7 @@ jobs:
               auto assembly_get_image = (il2cpp_assembly_get_image_t)dlsym(il2cpp, "il2cpp_assembly_get_image");
               auto class_from_name = (il2cpp_class_from_name_t)dlsym(il2cpp, "il2cpp_class_from_name");
               auto get_method = (il2cpp_class_get_method_from_name_t)dlsym(il2cpp, "il2cpp_class_get_method_from_name");
+              auto get_methods = (il2cpp_class_get_methods_t)dlsym(il2cpp, "il2cpp_class_get_methods");
               auto class_get_type = (il2cpp_class_get_type_t)dlsym(il2cpp, "il2cpp_class_get_type");
               auto type_get_object = (il2cpp_type_get_object_t)dlsym(il2cpp, "il2cpp_type_get_object");
               auto array_new = (il2cpp_array_new_t)dlsym(il2cpp, "il2cpp_array_new");
@@ -451,25 +379,30 @@ jobs:
                       }
 
                       void* bgClass = class_from_name(img, "", "BGRestart");
-                      if (bgClass && class_get_type && type_get_object && get_method && !g_BGRestartSysType) {
+                      if (bgClass && class_get_type && type_get_object && !g_BGRestartSysType) {
                           g_BGRestartSysType = type_get_object(class_get_type(bgClass));
-                          MethodInfo* mRst = get_method(bgClass, "Restart", 0);
-                          if (!mRst) mRst = get_method(bgClass, "RestartGame", 0);
-                          if (!mRst) mRst = get_method(bgClass, "OnMouseDown", 0);
-                          if (mRst) Game_BGRestart = (BGRestartFn_t)mRst->methodPointer;
+                          if (get_methods) {
+                              void* mIter = nullptr;
+                              while (MethodInfo* mi = (MethodInfo*)get_methods(bgClass, &mIter)) {
+                                  if (mi && mi->methodPointer) {
+                                      Game_BGRestart = (BGRestartFn_t)mi->methodPointer;
+                                      break;
+                                  }
+                              }
+                          }
                       }
 
-                      if (class_get_type && type_get_object && get_method) {
+                      if (class_get_type && type_get_object && get_methods) {
                           for (int k = 0; k < 3; k++) {
                               if (!g_FovClasses[k]) {
                                   void* fc = class_from_name(img, "", fovNames[k]);
                                   if (fc) {
                                       g_FovClasses[k] = fc;
                                       g_FovSysTypes[k] = type_get_object(class_get_type(fc));
-                                      MethodInfo* mUpd = get_method(fc, "Update", 0);
-                                      MethodInfo* mStart = get_method(fc, "Start", 0);
-                                      if (mUpd) PatchFloat95To105(mUpd->methodPointer);
-                                      if (mStart) PatchFloat95To105(mStart->methodPointer);
+                                      void* mIter = nullptr;
+                                      while (MethodInfo* mi = (MethodInfo*)get_methods(fc, &mIter)) {
+                                          if (mi && mi->methodPointer) PatchFloat95To105(mi->methodPointer);
+                                      }
                                   }
                               }
                           }
@@ -492,6 +425,8 @@ jobs:
               Unity_SetFOV = (set_fov_t)resolve_icall("UnityEngine.Camera::set_fieldOfView(System.Single)");
               Unity_GetActiveScene = (GetActiveScene_t)resolve_icall("UnityEngine.SceneManagement.SceneManager::GetActiveScene_Injected(UnityEngine.SceneManagement.Scene&)");
               Unity_GetBuildIndex = (GetBuildIndex_t)resolve_icall("UnityEngine.SceneManagement.Scene::GetBuildIndexInternal(System.Int32)");
+              Unity_GetSceneName = (GetSceneName_t)resolve_icall("UnityEngine.SceneManagement.Scene::GetNameInternal(System.Int32)");
+              Unity_LoadSceneStr = (LoadSceneStr_t)resolve_icall("UnityEngine.SceneManagement.SceneManager::LoadScene(System.String)");
 
               bool prevTab = false, prev7 = false, prevV = false;
 
