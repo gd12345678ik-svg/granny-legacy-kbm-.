@@ -450,7 +450,7 @@ jobs:
                   }
                
 
-              if (w > 0 && h > 0) RenderHUD((float)w, (float)h, in_game);
+          }    if (w > 0 && h > 0) RenderHUD((float)w, (float)h, in_game);
               return orig_eglSwapBuffers ? orig_eglSwapBuffers(dpy, surf) : EGL_TRUE;
           }
           static void HookGot() {
