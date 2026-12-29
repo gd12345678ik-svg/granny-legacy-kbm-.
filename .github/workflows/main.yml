@@ -18,6 +18,10 @@ jobs:
           pip install -q gdown
           gdown 1Pi9xv8TTPZh_wVIEty2zdBUq_dnKplBp -O base.apk
           unzip -q base.apk "lib/arm64-v8a/libmain.so" -d orig_lib
+          mkdir -p meta_out
+          unzip -q base.apk "assets/bin/Data/Managed/Metadata/global-metadata.dat" -d meta_in || true
+          META=$(find meta_in -name "*metadata*" | head -n 1)
+          strings -n 4 "$META" | grep -E "^[A-Za-z_][A-Za-z0-9_]{2,32}$" | grep -iE "seed|preset|diff|granny|grandpa|slend|extra|escape|win|door|car|sewer|restart|fov|version|hollow" | sort -u | head -n 100
 
           cat << 'EOF' > mod.cpp
           #include <jni.h>
