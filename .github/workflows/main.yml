@@ -82,6 +82,8 @@ jobs:
           typedef void* (*il2cpp_array_new_t)(void*, uintptr_t);
           typedef void* (*il2cpp_class_get_type_t)(void*);
           typedef void* (*il2cpp_type_get_object_t)(void*);
+          typedef void* (*il2cpp_class_get_fields_t)(void*, void**);
+          typedef size_t (*il2cpp_field_get_offset_t)(void*);
 
           typedef bool (*KeyFn_t)(int);
           typedef bool (*MouseFn_t)(int);
@@ -96,7 +98,7 @@ jobs:
           typedef int (*GetBuildIndex_t)(int);
           typedef void* (*FindObjectsOfType_t)(void*, bool);
           typedef void (*SliderSetMax_t)(void*, float);
-          typedef float (*SliderGetVal_t)(void*);
+          typedef float (*SliderGetMax_t)(void*);
 
           static KeyFn_t Unity_GetKey = nullptr;
           static MouseFn_t Unity_GetMouseButton = nullptr;
@@ -112,12 +114,16 @@ jobs:
           static GetBuildIndex_t Unity_GetBuildIndex = nullptr;
           static FindObjectsOfType_t Unity_FindObjects = nullptr;
           static SliderSetMax_t Unity_SliderSetMax = nullptr;
-          static SliderGetVal_t Unity_SliderGetVal = nullptr;
+          static SliderGetMax_t Unity_SliderGetMax = nullptr;
 
           static void* g_CamArray = nullptr;
           static void* g_SliderSysType = nullptr;
+          static void* g_FovClasses[3] = {nullptr, nullptr, nullptr};
+          static void* g_FovSysTypes[3] = {nullptr, nullptr, nullptr};
           static void* g_Il2CppDomain = nullptr;
           static il2cpp_thread_attach_t g_ThreadAttach = nullptr;
+          static il2cpp_class_get_fields_t fn_get_fields = nullptr;
+          static il2cpp_field_get_offset_t fn_field_offset = nullptr;
 
           static bool g_InitGL = false;
           static bool g_ShowReShade = false;
@@ -232,7 +238,7 @@ jobs:
               ImU32 colBrd = IM_COL32(220, 220, 220, 140);
               dl->AddRectFilled(mp, ImVec2(mp.x + 31, mp.y + 45), mL ? colOn : colOff, 8.0f, ImDrawFlags_RoundCornersTopLeft);
               dl->AddRectFilled(ImVec2(mp.x + 33, mp.y), ImVec2(mp.x + 64, mp.y + 45), mR ? colOn : colOff, 8.0f, ImDrawFlags_RoundCornersTopRight);
-              dl->AddRectFilled(ImVec2(mp.x, mp.y + 47), ImVec2(mp.x + 64, mp.y + 108), colOff, 14.0f, ImDrawFlags_RoundCornersBottom);
+              dl->AddRectFilled(mp, ImVec2(mp.x + 64, mp.y + 108), colOff, 14.0f, ImDrawFlags_RoundCornersBottom);
               dl->AddRect(mp, ImVec2(mp.x + 64, mp.y + 108), colBrd, 14.0f, 0, 1.5f);
 
               ImGui::End();
@@ -262,24 +268,48 @@ jobs:
               ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
           }
           EOF
-      - name: Append Game Loop to main.cpp
+      - name: Append FOV Patcher to main.cpp
         run: |
           cat << 'EOF' >> mod_src/main.cpp
+          void PatchFovObjects(void* sysType, void* klass) {
+              if (!sysType || !klass || !Unity_FindObjects || !fn_get_fields || !fn_field_offset) return;
+              void* arr = Unity_FindObjects(sysType, false);
+              if (!arr) return;
+              int len = *(int*)((uintptr_t)arr + 24);
+              void** items = (void**)((uintptr_t)arr + 32);
+              for (int i = 0; i < len && i < 16; i++) {
+                  if (!items[i]) continue;
+                  void* iter = nullptr;
+                  while (void* field = fn_get_fields(klass, &iter)) {
+                      size_t off = fn_field_offset(field);
+                      if (off >= 16 && off < 256) {
+                          float* valPtr = (float*)((uintptr_t)items[i] + off);
+                          if (*valPtr >= 55.0f && *valPtr <= 95.0f) {
+                              *valPtr = g_Fov;
+                          }
+                      }
+                  }
+              }
+          }
+
           void ApplyFovAndVisualsSlider() {
               if (!g_Il2CppDomain || !g_ThreadAttach) return;
               g_ThreadAttach(g_Il2CppDomain);
 
-              if (Unity_FindObjects && g_SliderSysType && Unity_SliderSetMax) {
+              for (int k = 0; k < 3; k++) {
+                  PatchFovObjects(g_FovSysTypes[k], g_FovClasses[k]);
+              }
+
+              if (Unity_FindObjects && g_SliderSysType && Unity_SliderGetMax && Unity_SliderSetMax) {
                   void* arr = Unity_FindObjects(g_SliderSysType, false);
                   if (arr) {
                       int len = *(int*)((uintptr_t)arr + 24);
                       void** items = (void**)((uintptr_t)arr + 32);
                       for (int i = 0; i < len && i < 32; i++) {
                           if (!items[i]) continue;
-                          Unity_SliderSetMax(items[i], 105.0f);
-                          if (Unity_SliderGetVal) {
-                              float sv = Unity_SliderGetVal(items[i]);
-                              if (sv >= 60.0f && sv <= 105.0f) g_Fov = sv;
+                          float mx = Unity_SliderGetMax(items[i]);
+                          if (mx >= 75.0f && mx <= 95.0f) {
+                              Unity_SliderSetMax(items[i], 105.0f);
                           }
                       }
                   }
@@ -322,7 +352,7 @@ jobs:
               return orig_eglSwapBuffers(dpy, surface);
           }
           EOF
-      - name: Append Worker Thread & JNI_OnLoad
+      - name: Append Worker & JNI to main.cpp
         run: |
           cat << 'EOF' >> mod_src/main.cpp
           void* SafeWorkerThread(void*) {
@@ -343,11 +373,15 @@ jobs:
               auto class_get_type = (il2cpp_class_get_type_t)dlsym(il2cpp, "il2cpp_class_get_type");
               auto type_get_object = (il2cpp_type_get_object_t)dlsym(il2cpp, "il2cpp_type_get_object");
               auto array_new = (il2cpp_array_new_t)dlsym(il2cpp, "il2cpp_array_new");
+              fn_get_fields = (il2cpp_class_get_fields_t)dlsym(il2cpp, "il2cpp_class_get_fields");
+              fn_field_offset = (il2cpp_field_get_offset_t)dlsym(il2cpp, "il2cpp_field_get_offset");
 
               if (!domain_get || !g_ThreadAttach || !resolve_icall) return nullptr;
               g_Il2CppDomain = domain_get();
               while (!g_Il2CppDomain) { usleep(200000); g_Il2CppDomain = domain_get(); }
               g_ThreadAttach(g_Il2CppDomain);
+
+              const char* fovNames[3] = {"CamFov", "CamFOVReset", "Camera_FovSave"};
 
               if (get_assemblies && assembly_get_image && class_from_name) {
                   size_t count = 0;
@@ -361,10 +395,28 @@ jobs:
                       void* sliderClass = class_from_name(img, "UnityEngine.UI", "Slider");
                       if (sliderClass && class_get_type && type_get_object && get_method) {
                           g_SliderSysType = type_get_object(class_get_type(sliderClass));
-                          MethodInfo* mMax = get_method(sliderClass, "set_maxValue", 1);
-                          MethodInfo* mVal = get_method(sliderClass, "get_value", 0);
-                          if (mMax) Unity_SliderSetMax = (SliderSetMax_t)mMax->methodPointer;
-                          if (mVal) Unity_SliderGetVal = (SliderGetVal_t)mVal->methodPointer;
+                          MethodInfo* mGetMax = get_method(sliderClass, "get_maxValue", 0);
+                          MethodInfo* mSetMax = get_method(sliderClass, "set_maxValue", 1);
+                          if (mGetMax) Unity_SliderGetMax = (SliderGetMax_t)mGetMax->methodPointer;
+                          if (mSetMax) Unity_SliderSetMax = (SliderSetMax_t)mSetMax->methodPointer;
+                      }
+
+                      void* smClass = class_from_name(img, "UnityEngine.SceneManagement", "SceneManager");
+                      if (smClass && get_method && !Unity_LoadScene) {
+                          MethodInfo* mLoad = get_method(smClass, "LoadScene", 1);
+                          if (mLoad) Unity_LoadScene = (LoadScene_t)mLoad->methodPointer;
+                      }
+
+                      if (class_get_type && type_get_object) {
+                          for (int k = 0; k < 3; k++) {
+                              if (!g_FovClasses[k]) {
+                                  void* fc = class_from_name(img, "", fovNames[k]);
+                                  if (fc) {
+                                      g_FovClasses[k] = fc;
+                                      g_FovSysTypes[k] = type_get_object(class_get_type(fc));
+                                  }
+                              }
+                          }
                       }
                   }
               }
@@ -375,7 +427,6 @@ jobs:
               Unity_GetMousePos = (MousePosFn_t)resolve_icall("UnityEngine.Input::get_mousePosition_Injected(UnityEngine.Vector3&)");
               Unity_GetScreenHeight = (IntFn_t)resolve_icall("UnityEngine.Screen::get_height()");
               Unity_SetTimeScale = (set_timeScale_t)resolve_icall("UnityEngine.Time::set_timeScale(System.Single)");
-              Unity_LoadScene = (LoadScene_t)resolve_icall("UnityEngine.SceneManagement.SceneManager::LoadScene(System.Int32)");
               Unity_GetMainCamera = (get_main_camera_t)resolve_icall("UnityEngine.Camera::get_main()");
               Unity_GetAllCamerasCount = (IntFn_t)resolve_icall("UnityEngine.Camera::get_allCamerasCount()");
               Unity_GetAllCameras = (GetAllCameras_t)resolve_icall("UnityEngine.Camera::GetAllCameras(UnityEngine.Camera[])");
@@ -400,19 +451,17 @@ jobs:
                           if (Unity_SetTimeScale) Unity_SetTimeScale(g_SlowMo ? 0.2f : 1.0f);
                       }
                       if (kV && !prevV && Unity_LoadScene) {
-                          int idx = -1;
+                          int idx = 1;
                           if (Unity_GetActiveScene && Unity_GetBuildIndex) {
                               Scene sc{0}; Unity_GetActiveScene(&sc);
-                              idx = Unity_GetBuildIndex(sc.m_Handle);
+                              int cur = Unity_GetBuildIndex(sc.m_Handle);
+                              if (cur > 0) idx = cur;
+                              else idx = 0;
                           }
                           if (idx > 0) {
                               g_SlowMo = false;
                               if (Unity_SetTimeScale) Unity_SetTimeScale(1.0f);
                               Unity_LoadScene(idx);
-                          } else if (idx == -1) {
-                              g_SlowMo = false;
-                              if (Unity_SetTimeScale) Unity_SetTimeScale(1.0f);
-                              Unity_LoadScene(1);
                           }
                       }
                       prevTab = kTab; prev7 = k7; prevV = kV;
