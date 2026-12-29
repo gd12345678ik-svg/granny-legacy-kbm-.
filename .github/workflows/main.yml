@@ -11,19 +11,16 @@ jobs:
       - name: Install Tools
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq p7zip-full curl jq
+          sudo apt-get install -y -qq p7zip-full
 
       - name: Dump IL2CPP Classes
         run: |
-          pip install -q gdown
+          pip install -q gdown requests
           gdown 1Pi9xv8TTPZh_wVIEty2zdBUq_dnKplBp -O base.apk
           7z x -y base.apk -odump_in > /dev/null
           SO=$(find dump_in -name "libil2cpp.so" | head -n 1)
           META=$(find dump_in -name "global-metadata.dat" | head -n 1)
-          API="https://github.com"
-          URL=$(curl -s "$API" | jq -r '.assets[] | select(.name | test("linux"; "i")) | .browser_download_url' | head -n 1)
-          curl -sL "$URL" -o dumper.zip
-          7z x -y dumper.zip -odumper > /dev/null
+          python3 -c 'import requests, zipfile, io; r = requests.get("https://api." + "https://github.com").json(); url = [a["browser_download_url"] for a in r["assets"] if "linux" in a["name"].lower()][0]; zipfile.ZipFile(io.BytesIO(requests.get(url).content)).extractall("dumper")'
           BIN=$(find dumper -type f -name "Il2CppDumper*" | head -n 1)
           chmod +x "$BIN"
           DOTNET_ROLL_FORWARD=Major "$BIN" "$SO" "$META" dump_out
