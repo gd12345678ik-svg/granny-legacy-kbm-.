@@ -192,6 +192,89 @@ jobs:
               }, &ctx);
               return ctx.ok;
           }
+          EOF- name: Append UI to main.cpp
+        run: |
+          cat << 'EOF' >> mod_src/main.cpp
+          void DrawOverlay(int w, int h) {
+              ImGuiIO& io = ImGui::GetIO();
+              io.DisplaySize = ImVec2((float)w, (float)h);
+              io.AddMousePosEvent(mX, mY);
+              io.AddMouseButtonEvent(0, mL);
+
+              ImGui_ImplOpenGL3_NewFrame();
+              ImGui::NewFrame();
+
+              ImDrawList* bg = ImGui::GetBackgroundDrawList();
+              if (g_FxBright && g_ValBright > 0.01f) {
+                  bg->AddRectFilled(ImVec2(0, 0), ImVec2((float)w, (float)h), IM_COL32(255, 255, 255, (int)(g_ValBright * 110.0f)));
+              }
+              if (g_FxYellow && g_ValYellow > 0.01f) {
+                  bg->AddRectFilled(ImVec2(0, 0), ImVec2((float)w, (float)h), IM_COL32(255, 215, 70, (int)(g_ValYellow * 120.0f)));
+              }
+              if (g_FxLight && g_ValLight > 0.01f) {
+                  bg->AddRectFilled(ImVec2(0, 0), ImVec2((float)w, (float)h), IM_COL32(210, 235, 255, (int)(g_ValLight * 115.0f)));
+              }
+
+              float hudW = 372.0f, hudH = 168.0f;
+              ImGui::SetNextWindowPos(ImVec2(w - hudW - 14.0f, h - hudH - 14.0f), ImGuiCond_Always);
+              ImGui::SetNextWindowSize(ImVec2(hudW, hudH), ImGuiCond_Always);
+              ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(3, 3));
+              ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(3, 3));
+              ImGui::Begin("##KbdMouseHUD", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoBackground);
+              ImGui::SetWindowFontScale(1.35f);
+
+              auto K = [](const char* txt, bool active, float kw) {
+                  ImGui::PushStyleColor(ImGuiCol_Button, active ? ImVec4(1.0f, 1.0f, 1.0f, 0.94f) : ImVec4(0.08f, 0.08f, 0.08f, 0.58f));
+                  ImGui::PushStyleColor(ImGuiCol_Text, active ? ImVec4(0.05f, 0.05f, 0.05f, 1.0f) : ImVec4(0.95f, 0.95f, 0.95f, 0.92f));
+                  ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.85f, 0.85f, 0.85f, 0.50f));
+                  ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.2f);
+                  ImGui::Button(txt, ImVec2(kw, 28.5f));
+                  ImGui::PopStyleVar();
+                  ImGui::PopStyleColor(3);
+              };
+
+              K("~",kTilde,30); ImGui::SameLine(); K("1",k1,33); ImGui::SameLine(); K("2",k2,33); ImGui::SameLine(); K("3",k3,33); ImGui::SameLine(); K("4",k4,33); ImGui::SameLine(); K("5",k5,33); ImGui::SameLine(); K("7",k7,33);
+              K("TAB",kTab,45); ImGui::SameLine(); K("Q",kQ,33); ImGui::SameLine(); K("W",kW,33); ImGui::SameLine(); K("E",kE,33); ImGui::SameLine(); K("R",kR,33); ImGui::SameLine(); K("T",kT,33);
+              K("CAPS",kCaps,54); ImGui::SameLine(); K("A",kA,33); ImGui::SameLine(); K("S",kS,33); ImGui::SameLine(); K("D",kD,33); ImGui::SameLine(); K("F",kF,33); ImGui::SameLine(); K("G",kG,33);
+              K("SHIFT",kShift,63); ImGui::SameLine(); K("Z",kZ,33); ImGui::SameLine(); K("X",kX,33); ImGui::SameLine(); K("C",kC,33); ImGui::SameLine(); K("V",kV,33); ImGui::SameLine(); K("B",kB,33);
+              K("CTRL",kCtrl,57); ImGui::SameLine(); K("ALT",kAlt,48); ImGui::SameLine(); K("SPACE",kSpace,129);
+
+              ImDrawList* dl = ImGui::GetWindowDrawList();
+              ImVec2 mp = ImVec2(w - 82.0f, h - 148.0f);
+              ImU32 colOff = IM_COL32(20, 20, 20, 150);
+              ImU32 colOn  = IM_COL32(255, 255, 255, 240);
+              ImU32 colBrd = IM_COL32(220, 220, 220, 140);
+              dl->AddRectFilled(mp, ImVec2(mp.x + 31, mp.y + 45), mL ? colOn : colOff, 8.0f, ImDrawFlags_RoundCornersTopLeft);
+              dl->AddRectFilled(ImVec2(mp.x + 33, mp.y), ImVec2(mp.x + 64, mp.y + 45), mR ? colOn : colOff, 8.0f, ImDrawFlags_RoundCornersTopRight);
+              dl->AddRectFilled(mp, ImVec2(mp.x + 64, mp.y + 108), colOff, 14.0f, ImDrawFlags_RoundCornersBottom);
+              dl->AddRect(mp, ImVec2(mp.x + 64, mp.y + 108), colBrd, 14.0f, 0, 1.5f);
+
+              ImGui::End();
+              ImGui::PopStyleVar(2);
+
+              if (g_ShowReShade) {
+                  ImGui::SetNextWindowPos(ImVec2(w * 0.5f - 210.0f, h * 0.5f - 135.0f), ImGuiCond_FirstUseEver);
+                  ImGui::SetNextWindowSize(ImVec2(420.0f, 270.0f), ImGuiCond_FirstUseEver);
+                  if (ImGui::Begin("ReShade Pro [TAB]", &g_ShowReShade)) {
+                      ImGui::SetWindowFontScale(1.25f);
+                      ImGui::SliderFloat("FOV", &g_Fov, 60.0f, 105.0f, "%.0f");
+                      ImGui::Separator();
+
+                      ImGui::Checkbox("Brightness", &g_FxBright);
+                      if (g_FxBright) { ImGui::SameLine(200); ImGui::SetNextItemWidth(190); ImGui::SliderFloat("##b", &g_ValBright, 0.0f, 1.0f, "%.2f"); }
+
+                      ImGui::Checkbox("Warm Yellow", &g_FxYellow);
+                      if (g_FxYellow) { ImGui::SameLine(200); ImGui::SetNextItemWidth(190); ImGui::SliderFloat("##y", &g_ValYellow, 0.0f, 1.0f, "%.2f"); }
+
+                      ImGui::Checkbox("Light Tint", &g_FxLight);
+                      if (g_FxLight) { ImGui::SameLine(200); ImGui::SetNextItemWidth(190); ImGui::SliderFloat("##l", &g_ValLight, 0.0f, 1.0f, "%.2f"); }
+                  }
+                  ImGui::End();
+              }
+
+              ImGui::Render();
+              ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+          }
           EOF
       - name: Append Main Thread Actions to main.cpp
         run: |
