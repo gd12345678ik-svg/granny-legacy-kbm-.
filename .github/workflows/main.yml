@@ -38,7 +38,7 @@ jobs:
         run: |
           gdown ${{ env.GDRIVE_FILE_ID }} -O base.apk
           ls -lh base.apk
-      - name: Generate CMakeLists.txt & Core Hooks
+      - name: Create CMakeLists and Headers
         run: |
           cat << 'EOF' > mod_src/CMakeLists.txt
           cmake_minimum_required(VERSION 3.18.1)
@@ -193,8 +193,8 @@ jobs:
               return ctx.ok;
           }
           EOF
-           - name: Append UI to main.cpp
-          run: |
+      - name: Create UI Overlay
+        run: |
           cat << 'EOF' >> mod_src/main.cpp
           void DrawOverlay(int w, int h) {
               ImGuiIO& io = ImGui::GetIO();
@@ -277,7 +277,7 @@ jobs:
               ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
           }
           EOF
-      - name: Append Main Thread Actions to main.cpp
+      - name: Create Game Logic
         run: |
           cat << 'EOF' >> mod_src/main.cpp
           void PatchFovObjects(void* sysType, void* klass) {
@@ -390,10 +390,7 @@ jobs:
               }
               return orig_eglSwapBuffers(dpy, surface);
           }
-          EOF
-      - name: Append IL2CPP Init to main.cpp
-        run: |
-          cat << 'EOF' >> mod_src/main.cpp
+
           void PatchFloat95To105(void* funcPtr) {
               if (!funcPtr) return;
               uintptr_t addr = (uintptr_t)funcPtr;
@@ -408,7 +405,10 @@ jobs:
               }
               __builtin___clear_cache((char*)addr, (char*)(addr + 1000));
           }
-
+          EOF
+      - name: Init IL2CPP Classes
+        run: |
+          cat << 'EOF' >> mod_src/main.cpp
           void* SafeWorkerThread(void*) {
               sleep(4);
               HookPLT("libunity.so", "eglSwapBuffers", (void*)hook_eglSwapBuffers, (void**)&orig_eglSwapBuffers);
@@ -494,7 +494,7 @@ jobs:
                   }
               }
           EOF
-      - name: Append Input Loop & JNI to main.cpp
+      - name: Input Loop and Build APK
         run: |
           cat << 'EOF' >> mod_src/main.cpp
               Unity_FindObjects = (FindObjectsOfType_t)resolve_icall("UnityEngine.Object::FindObjectsOfType(System.Type,System.Boolean)");
@@ -561,8 +561,7 @@ jobs:
               return JNI_VERSION_1_6;
           }
           EOF
-      - name: Compile libmain.so and Repack APK
-        run: |
+
           export ANDROID_NDK_HOME=$ANDROID_HOME/ndk/${{ env.NDK_VERSION }}
           cmake -S mod_src -B build-arm64 -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-24 -DCMAKE_BUILD_TYPE=Release
           cmake --build build-arm64 -j$(nproc)
