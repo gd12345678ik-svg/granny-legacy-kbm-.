@@ -99,6 +99,7 @@ jobs:
           typedef void* (*FindObjectsOfType_t)(void*, bool);
           typedef void (*SliderSetMax_t)(void*, float);
           typedef float (*SliderGetMax_t)(void*);
+          typedef void (*BGRestartFn_t)(void*);
 
           static KeyFn_t Unity_GetKey = nullptr;
           static MouseFn_t Unity_GetMouseButton = nullptr;
@@ -115,9 +116,11 @@ jobs:
           static FindObjectsOfType_t Unity_FindObjects = nullptr;
           static SliderSetMax_t Unity_SliderSetMax = nullptr;
           static SliderGetMax_t Unity_SliderGetMax = nullptr;
+          static BGRestartFn_t Game_BGRestart = nullptr;
 
           static void* g_CamArray = nullptr;
           static void* g_SliderSysType = nullptr;
+          static void* g_BGRestartSysType = nullptr;
           static void* g_FovClasses[3] = {nullptr, nullptr, nullptr};
           static void* g_FovSysTypes[3] = {nullptr, nullptr, nullptr};
           static void* g_Il2CppDomain = nullptr;
@@ -129,6 +132,7 @@ jobs:
           static bool g_ShowReShade = false;
           static bool g_SlowMo = false;
           static float g_Fov = 105.0f;
+          static volatile bool g_NeedRestart = false;
 
           static bool g_FxBright = true;  static float g_ValBright = 0.18f;
           static bool g_FxYellow = false; static float g_ValYellow = 0.22f;
@@ -268,7 +272,7 @@ jobs:
               ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
           }
           EOF
-      - name: Append FOV Patcher to main.cpp
+      - name: Append Main Thread Actions to main.cpp
         run: |
           cat << 'EOF' >> mod_src/main.cpp
           void PatchFovObjects(void* sysType, void* klass) {
@@ -284,7 +288,7 @@ jobs:
                       size_t off = fn_field_offset(field);
                       if (off >= 16 && off < 256) {
                           float* valPtr = (float*)((uintptr_t)items[i] + off);
-                          if (*valPtr >= 55.0f && *valPtr <= 95.0f) {
+                          if (*valPtr >= 55.0f && *valPtr <= 96.0f) {
                               *valPtr = g_Fov;
                           }
                       }
@@ -292,9 +296,36 @@ jobs:
               }
           }
 
-          void ApplyFovAndVisualsSlider() {
+          void ExecuteMainThreadActions() {
               if (!g_Il2CppDomain || !g_ThreadAttach) return;
               g_ThreadAttach(g_Il2CppDomain);
+
+              if (g_NeedRestart) {
+                  g_NeedRestart = false;
+                  g_SlowMo = false;
+                  if (Unity_SetTimeScale) Unity_SetTimeScale(1.0f);
+
+                  bool restarted = false;
+                  if (g_BGRestartSysType && Game_BGRestart && Unity_FindObjects) {
+                      void* arr = Unity_FindObjects(g_BGRestartSysType, false);
+                      if (arr) {
+                          int len = *(int*)((uintptr_t)arr + 24);
+                          void** items = (void**)((uintptr_t)arr + 32);
+                          if (len > 0 && items[0]) {
+                              Game_BGRestart(items[0]);
+                              restarted = true;
+                          }
+                      }
+                  }
+                  if (!restarted && Unity_LoadScene && Unity_GetActiveScene && Unity_GetBuildIndex) {
+                      Scene sc{0};
+                      Unity_GetActiveScene(&sc);
+                      int idx = Unity_GetBuildIndex(sc.m_Handle);
+                      if (idx > 0) {
+                          Unity_LoadScene(idx);
+                      }
+                  }
+              }
 
               for (int k = 0; k < 3; k++) {
                   PatchFovObjects(g_FovSysTypes[k], g_FovClasses[k]);
@@ -308,7 +339,7 @@ jobs:
                       for (int i = 0; i < len && i < 32; i++) {
                           if (!items[i]) continue;
                           float mx = Unity_SliderGetMax(items[i]);
-                          if (mx >= 75.0f && mx <= 95.0f) {
+                          if (mx >= 75.0f && mx <= 96.0f) {
                               Unity_SliderSetMax(items[i], 105.0f);
                           }
                       }
@@ -346,15 +377,27 @@ jobs:
                   g_InitGL = true;
               }
               if (g_InitGL) {
-                  ApplyFovAndVisualsSlider();
+                  ExecuteMainThreadActions();
                   DrawOverlay(w, h);
               }
               return orig_eglSwapBuffers(dpy, surface);
           }
           EOF
-      - name: Append Worker & JNI to main.cpp
+      - name: Append IL2CPP Init to main.cpp
         run: |
           cat << 'EOF' >> mod_src/main.cpp
+          void PatchFloat95To105(void* funcPtr) {
+              if (!funcPtr) return;
+              uintptr_t addr = (uintptr_t)funcPtr;
+              uintptr_t page = addr & ~(sysconf(_SC_PAGESIZE) - 1);
+              mprotect((void*)page, sysconf(_SC_PAGESIZE) * 2, PROT_READ | PROT_WRITE | PROT_EXEC);
+              uint32_t* ins = (uint32_t*)addr;
+              for (int i = 0; i < 120; i++) {
+                  if (ins[i] == 0x42BE0000) ins[i] = 0x42D20000;
+              }
+              __builtin___clear_cache((char*)addr, (char*)(addr + 480));
+          }
+
           void* SafeWorkerThread(void*) {
               sleep(4);
               HookPLT("libunity.so", "eglSwapBuffers", (void*)hook_eglSwapBuffers, (void**)&orig_eglSwapBuffers);
@@ -407,20 +450,36 @@ jobs:
                           if (mLoad) Unity_LoadScene = (LoadScene_t)mLoad->methodPointer;
                       }
 
-                      if (class_get_type && type_get_object) {
+                      void* bgClass = class_from_name(img, "", "BGRestart");
+                      if (bgClass && class_get_type && type_get_object && get_method && !g_BGRestartSysType) {
+                          g_BGRestartSysType = type_get_object(class_get_type(bgClass));
+                          MethodInfo* mRst = get_method(bgClass, "Restart", 0);
+                          if (!mRst) mRst = get_method(bgClass, "RestartGame", 0);
+                          if (!mRst) mRst = get_method(bgClass, "OnMouseDown", 0);
+                          if (mRst) Game_BGRestart = (BGRestartFn_t)mRst->methodPointer;
+                      }
+
+                      if (class_get_type && type_get_object && get_method) {
                           for (int k = 0; k < 3; k++) {
                               if (!g_FovClasses[k]) {
                                   void* fc = class_from_name(img, "", fovNames[k]);
                                   if (fc) {
                                       g_FovClasses[k] = fc;
                                       g_FovSysTypes[k] = type_get_object(class_get_type(fc));
+                                      MethodInfo* mUpd = get_method(fc, "Update", 0);
+                                      MethodInfo* mStart = get_method(fc, "Start", 0);
+                                      if (mUpd) PatchFloat95To105(mUpd->methodPointer);
+                                      if (mStart) PatchFloat95To105(mStart->methodPointer);
                                   }
                               }
                           }
                       }
                   }
               }
-
+          EOF
+      - name: Append Input Loop & JNI to main.cpp
+        run: |
+          cat << 'EOF' >> mod_src/main.cpp
               Unity_FindObjects = (FindObjectsOfType_t)resolve_icall("UnityEngine.Object::FindObjectsOfType(System.Type,System.Boolean)");
               Unity_GetKey = (KeyFn_t)resolve_icall("UnityEngine.Input::GetKeyInt(UnityEngine.KeyCode)");
               Unity_GetMouseButton = (MouseFn_t)resolve_icall("UnityEngine.Input::GetMouseButton(System.Int32)");
@@ -450,20 +509,7 @@ jobs:
                           g_SlowMo = !g_SlowMo;
                           if (Unity_SetTimeScale) Unity_SetTimeScale(g_SlowMo ? 0.2f : 1.0f);
                       }
-                      if (kV && !prevV && Unity_LoadScene) {
-                          int idx = 1;
-                          if (Unity_GetActiveScene && Unity_GetBuildIndex) {
-                              Scene sc{0}; Unity_GetActiveScene(&sc);
-                              int cur = Unity_GetBuildIndex(sc.m_Handle);
-                              if (cur > 0) idx = cur;
-                              else idx = 0;
-                          }
-                          if (idx > 0) {
-                              g_SlowMo = false;
-                              if (Unity_SetTimeScale) Unity_SetTimeScale(1.0f);
-                              Unity_LoadScene(idx);
-                          }
-                      }
+                      if (kV && !prevV) g_NeedRestart = true;
                       prevTab = kTab; prev7 = k7; prevV = kV;
                   }
                   if (Unity_GetMouseButton) { mL = Unity_GetMouseButton(0); mR = Unity_GetMouseButton(1); }
@@ -496,22 +542,3 @@ jobs:
               return JNI_VERSION_1_6;
           }
           EOF
-      - name: Compile libmain.so and Repack APK
-        run: |
-          export ANDROID_NDK_HOME=$ANDROID_HOME/ndk/${{ env.NDK_VERSION }}
-          cmake -S mod_src -B build-arm64 -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-24 -DCMAKE_BUILD_TYPE=Release
-          cmake --build build-arm64 -j$(nproc)
-          apktool d -r base.apk -o decompiled_apk -f
-          mv decompiled_apk/lib/arm64-v8a/libmain.so decompiled_apk/lib/arm64-v8a/libmain_orig.so || true
-          cp build-arm64/libmain.so decompiled_apk/lib/arm64-v8a/libmain.so
-          sed -i 's/android:extractNativeLibs="false"/android:extractNativeLibs="true"/g' decompiled_apk/AndroidManifest.xml
-          apktool b --use-aapt2 decompiled_apk -o unsigned.apk
-          $ANDROID_HOME/build-tools/${{ env.BUILD_TOOLS_VERSION }}/zipalign -v -p 4 unsigned.apk aligned.apk
-          keytool -genkey -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
-          $ANDROID_HOME/build-tools/${{ env.BUILD_TOOLS_VERSION }}/apksigner sign --ks debug.keystore --ks-pass pass:android --key-pass pass:android --out Granny_Legacy_Pro_Signed.apk aligned.apk
-
-      - name: Upload Final APK Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: Granny-Legacy-Pro-APK
-          path: Granny_Legacy_Pro_Signed.apk
