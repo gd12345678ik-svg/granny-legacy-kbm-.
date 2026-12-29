@@ -71,6 +71,7 @@ jobs:
 
           struct Vector3 { float x, y, z; };
           struct MethodInfo { void* methodPointer; };
+          struct Il2CppType { void* data; unsigned int attrs; int type; };
 
           typedef void* (*il2cpp_domain_get_t)();
           typedef void* (*il2cpp_thread_attach_t)(void*);
@@ -78,11 +79,14 @@ jobs:
           typedef void* (*il2cpp_assembly_get_image_t)(void*);
           typedef void* (*il2cpp_class_from_name_t)(void*, const char*, const char*);
           typedef MethodInfo* (*il2cpp_class_get_method_from_name_t)(void*, const char*, int);
+          typedef void* (*il2cpp_class_get_methods_t)(void*, void**);
+          typedef const char* (*il2cpp_method_get_name_t)(MethodInfo*);
+          typedef uint32_t (*il2cpp_method_get_param_count_t)(MethodInfo*);
+          typedef Il2CppType* (*il2cpp_method_get_param_t)(MethodInfo*, uint32_t);
           typedef void* (*il2cpp_resolve_icall_t)(const char*);
           typedef void* (*il2cpp_array_new_t)(void*, uintptr_t);
           typedef void* (*il2cpp_runtime_invoke_t)(MethodInfo*, void*, void**, void**);
           typedef void* (*il2cpp_object_unbox_t)(void*);
-          typedef void* (*il2cpp_string_new_t)(const char*);
 
           typedef bool (*KeyFn_t)(int);
           typedef bool (*MouseFn_t)(int);
@@ -98,16 +102,14 @@ jobs:
 
           static il2cpp_runtime_invoke_t fn_runtime_invoke = nullptr;
           static il2cpp_object_unbox_t fn_object_unbox = nullptr;
-          static il2cpp_string_new_t fn_string_new = nullptr;
-          static void* g_StrMouseX = nullptr;
-          static void* g_StrMouseY = nullptr;
 
           static MethodInfo* g_MethodGetMainCam = nullptr;
           static MethodInfo* g_MethodGetAllCams = nullptr;
           static MethodInfo* g_MethodSetFOV = nullptr;
-          static MethodInfo* g_MethodLoadScene = nullptr;
+          static MethodInfo* g_MethodGetTransform = nullptr;
+          static MethodInfo* g_MethodGetEuler = nullptr;
+          static MethodInfo* g_MethodLoadSceneInt = nullptr;
           static MethodInfo* g_MethodGetSceneCnt = nullptr;
-          static MethodInfo* g_MethodGetAxisRaw = nullptr;
           static void* g_CamArray = nullptr;
           static void* g_Il2CppDomain = nullptr;
           static il2cpp_thread_attach_t g_ThreadAttach = nullptr;
@@ -269,19 +271,45 @@ jobs:
               if (!g_Il2CppDomain || !g_ThreadAttach || !fn_runtime_invoke || !fn_object_unbox) return;
               g_ThreadAttach(g_Il2CppDomain);
 
-              float dx = 0.0f, dy = 0.0f;
-              if (g_MethodGetAxisRaw && g_StrMouseX && g_StrMouseY) {
+              void* mainCam = nullptr;
+              if (g_MethodGetMainCam) {
                   void* exc = nullptr;
-                  void* ax[1] = { g_StrMouseX };
-                  void* resX = fn_runtime_invoke(g_MethodGetAxisRaw, nullptr, ax, &exc);
-                  if (resX && !exc) dx = (*(float*)fn_object_unbox(resX)) * 12.0f;
-
-                  void* ay[1] = { g_StrMouseY };
-                  void* resY = fn_runtime_invoke(g_MethodGetAxisRaw, nullptr, ay, &exc);
-                  if (resY && !exc) dy = -(*(float*)fn_object_unbox(resY)) * 12.0f;
+                  mainCam = fn_runtime_invoke(g_MethodGetMainCam, nullptr, nullptr, &exc);
+                  if (exc) mainCam = nullptr;
               }
+
+              float dx = 0.0f, dy = 0.0f;
+              static float prevYaw = 0.0f, prevPitch = 0.0f;
+              static bool hasPrevRot = false;
+
+              if (mainCam && g_MethodGetTransform && g_MethodGetEuler) {
+                  void* exc = nullptr;
+                  void* tr = fn_runtime_invoke(g_MethodGetTransform, mainCam, nullptr, &exc);
+                  if (tr && !exc) {
+                      void* rEu = fn_runtime_invoke(g_MethodGetEuler, tr, nullptr, &exc);
+                      if (rEu && !exc) {
+                          Vector3 eu = *(Vector3*)fn_object_unbox(rEu);
+                          if (hasPrevRot) {
+                              float dYaw = eu.y - prevYaw;
+                              if (dYaw > 180.0f) dYaw -= 360.0f;
+                              if (dYaw < -180.0f) dYaw += 360.0f;
+
+                              float dPitch = eu.x - prevPitch;
+                              if (dPitch > 180.0f) dPitch -= 360.0f;
+                              if (dPitch < -180.0f) dPitch += 360.0f;
+
+                              dx = dYaw * 4.5f;
+                              dy = dPitch * 4.5f;
+                          }
+                          prevYaw = eu.y;
+                          prevPitch = eu.x;
+                          hasPrevRot = true;
+                      }
+                  }
+              }
+
               static float prevMX = mX, prevMY = mY;
-              if (fabsf(dx) < 0.01f && fabsf(dy) < 0.01f) {
+              if (fabsf(dx) < 0.05f && fabsf(dy) < 0.05f) {
                   dx = (mX - prevMX) * 0.45f;
                   dy = (mY - prevMY) * 0.45f;
               }
@@ -300,7 +328,7 @@ jobs:
                   g_SlowMo = false;
                   if (Unity_SetTimeScale) Unity_SetTimeScale(1.0f);
 
-                  if (g_MethodLoadScene) {
+                  if (g_MethodLoadSceneInt) {
                       int maxScenes = 2;
                       if (g_MethodGetSceneCnt) {
                           void* exc0 = nullptr;
@@ -310,7 +338,7 @@ jobs:
                       int targetIdx = (maxScenes > 2) ? (maxScenes - 1) : 1;
                       void* args[1] = { &targetIdx };
                       void* exc = nullptr;
-                      fn_runtime_invoke(g_MethodLoadScene, nullptr, args, &exc);
+                      fn_runtime_invoke(g_MethodLoadSceneInt, nullptr, args, &exc);
                   }
               }
 
@@ -318,11 +346,8 @@ jobs:
                   float targetFov = g_Fov;
                   void* fArgs[1] = { &targetFov };
                   void* exc = nullptr;
+                  if (mainCam) fn_runtime_invoke(g_MethodSetFOV, mainCam, fArgs, &exc);
 
-                  if (g_MethodGetMainCam) {
-                      void* cam = fn_runtime_invoke(g_MethodGetMainCam, nullptr, nullptr, &exc);
-                      if (cam && !exc) fn_runtime_invoke(g_MethodSetFOV, cam, fArgs, &exc);
-                  }
                   if (g_MethodGetAllCams && g_CamArray) {
                       void* cArgs[1] = { g_CamArray };
                       void* rFilled = fn_runtime_invoke(g_MethodGetAllCams, nullptr, cArgs, &exc);
@@ -374,20 +399,18 @@ jobs:
               auto assembly_get_image = (il2cpp_assembly_get_image_t)dlsym(il2cpp, "il2cpp_assembly_get_image");
               auto class_from_name = (il2cpp_class_from_name_t)dlsym(il2cpp, "il2cpp_class_from_name");
               auto get_method = (il2cpp_class_get_method_from_name_t)dlsym(il2cpp, "il2cpp_class_get_method_from_name");
+              auto get_methods = (il2cpp_class_get_methods_t)dlsym(il2cpp, "il2cpp_class_get_methods");
+              auto method_get_name = (il2cpp_method_get_name_t)dlsym(il2cpp, "il2cpp_method_get_name");
+              auto method_param_cnt = (il2cpp_method_get_param_count_t)dlsym(il2cpp, "il2cpp_method_get_param_count");
+              auto method_get_param = (il2cpp_method_get_param_t)dlsym(il2cpp, "il2cpp_method_get_param");
               auto array_new = (il2cpp_array_new_t)dlsym(il2cpp, "il2cpp_array_new");
               fn_runtime_invoke = (il2cpp_runtime_invoke_t)dlsym(il2cpp, "il2cpp_runtime_invoke");
               fn_object_unbox = (il2cpp_object_unbox_t)dlsym(il2cpp, "il2cpp_object_unbox");
-              fn_string_new = (il2cpp_string_new_t)dlsym(il2cpp, "il2cpp_string_new");
 
               if (!domain_get || !g_ThreadAttach || !resolve_icall) return nullptr;
               g_Il2CppDomain = domain_get();
               while (!g_Il2CppDomain) { usleep(200000); g_Il2CppDomain = domain_get(); }
               g_ThreadAttach(g_Il2CppDomain);
-
-              if (fn_string_new) {
-                  g_StrMouseX = fn_string_new("Mouse X");
-                  g_StrMouseY = fn_string_new("Mouse Y");
-              }
 
               if (get_assemblies && assembly_get_image && class_from_name && get_method) {
                   size_t count = 0;
@@ -404,15 +427,33 @@ jobs:
                           if (!g_MethodSetFOV) g_MethodSetFOV = get_method(camClass, "set_fieldOfView", 1);
                       }
 
-                      void* inpClass = class_from_name(img, "UnityEngine", "Input");
-                      if (inpClass && !g_MethodGetAxisRaw) {
-                          g_MethodGetAxisRaw = get_method(inpClass, "GetAxisRaw", 1);
+                      void* compClass = class_from_name(img, "UnityEngine", "Component");
+                      if (compClass && !g_MethodGetTransform) {
+                          g_MethodGetTransform = get_method(compClass, "get_transform", 0);
+                      }
+
+                      void* trClass = class_from_name(img, "UnityEngine", "Transform");
+                      if (trClass && !g_MethodGetEuler) {
+                          g_MethodGetEuler = get_method(trClass, "get_eulerAngles", 0);
                       }
 
                       void* smClass = class_from_name(img, "UnityEngine.SceneManagement", "SceneManager");
                       if (smClass) {
-                          if (!g_MethodLoadScene) g_MethodLoadScene = get_method(smClass, "LoadScene", 1);
                           if (!g_MethodGetSceneCnt) g_MethodGetSceneCnt = get_method(smClass, "get_sceneCountInBuildSettings", 0);
+                          if (!g_MethodLoadSceneInt && get_methods && method_get_name && method_param_cnt && method_get_param) {
+                              void* iter = nullptr;
+                              while (MethodInfo* mi = (MethodInfo*)get_methods(smClass, &iter)) {
+                                  if (!mi) continue;
+                                  const char* mn = method_get_name(mi);
+                                  if (mn && strcmp(mn, "LoadScene") == 0 && method_param_cnt(mi) == 1) {
+                                      Il2CppType* pt = method_get_param(mi, 0);
+                                      if (pt && pt->type == 0x08) {
+                                          g_MethodLoadSceneInt = mi;
+                                          break;
+                                      }
+                                  }
+                              }
+                          }
                       }
                   }
               }
