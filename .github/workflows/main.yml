@@ -31,7 +31,6 @@ jobs:
           #include <link.h>
           #include <elf.h>
           #include <sys/mman.h>
-          #include <android/input.h>
           #include <EGL/egl.h>
           #include <GLES3/gl3.h>
 
@@ -49,12 +48,7 @@ jobs:
 
           static float g_rot_x = 0.0f, g_rot_y = 0.0f;
           static bool g_crouching = false;
-          static float g_cursor_x = 640.0f, g_cursor_y = 360.0f;
-          static bool g_sys_keys[512] = {false};
-          static bool g_sys_keys_down[512] = {false};
-          static bool g_sys_mbtn[4] = {false};
-          static bool g_sys_mbtn_down[4] = {false};
-          static float g_mouse_dx = 0.0f, g_mouse_dy = 0.0f;
+          static float g_cur_x = 640.0f, g_cur_y = 360.0f;
 
           static int k_fwd = 119, k_back = 115, k_left = 97, k_right = 100;
           static int k_crouch = 101, k_drop = 32, k_action = 114, k_faststand = 98, k_restart = 118;
@@ -62,7 +56,6 @@ jobs:
           struct Vec3 { float x, y, z; };
           struct Quat { float x, y, z, w; };
           struct Il2CppString;
-
           typedef void* (*t_dom_get)();
           typedef void* (*t_thr_att)(void*);
           typedef void* (*t_res_ic)(const char*);
@@ -79,6 +72,7 @@ jobs:
           typedef bool (*t_key_int)(int);
           typedef bool (*t_mouse_btn)(int);
           typedef float (*t_get_axis)(Il2CppString*);
+          typedef void (*t_mouse_pos)(Vec3*);
 
           static t_cam_main fn_cam = nullptr;
           static t_cam_fov fn_fov = nullptr;
@@ -94,6 +88,7 @@ jobs:
           static t_mouse_btn fn_mbtn = nullptr;
           static t_mouse_btn fn_mbtndown = nullptr;
           static t_get_axis fn_axis = nullptr;
+          static t_mouse_pos fn_mpos = nullptr;
           static Il2CppString* s_mx = nullptr;
           static Il2CppString* s_my = nullptr;
 
@@ -117,7 +112,6 @@ jobs:
                   if (f) f(s);
               }
           }
-
           static Quat EulerToQuat(float pitch, float yaw) {
               float p = pitch * 0.01745329f * 0.5f, y = yaw * 0.01745329f * 0.5f;
               float sp = sinf(p), cp = cosf(p), sy = sinf(y), cy = cosf(y);
@@ -190,43 +184,16 @@ jobs:
                   cx += 6.0f * sc;
               }
           }
-          static int AndroidToUnityKey(int acode) {
-              if (acode >= 29 && acode <= 54) return 97 + (acode - 29);
-              if (acode >= 7 && acode <= 16) return 48 + (acode - 7);
-              if (acode == 62) return 32;
-              if (acode == 61) return 9;
-              if (acode == 111) return 27;
-              if (acode == 59 || acode == 60) return 304;
-              if (acode == 113 || acode == 114) return 306;
-              if (acode == 57 || acode == 58) return 308;
-              if (acode == 68) return 96;
-              return 0;
-          }
 
-          static bool IsKeyHeld(int ucode) {
-              if (ucode > 0 && ucode < 512 && g_sys_keys[ucode]) return true;
-              return (fn_key && ucode > 0) ? fn_key(ucode) : false;
-          }
-
-          static bool IsKeyPressed(int ucode) {
-              if (ucode > 0 && ucode < 512 && g_sys_keys_down[ucode]) return true;
-              return (fn_keydown && ucode > 0) ? fn_keydown(ucode) : false;
-          }
-
-          static bool IsMouseHeld(int btn) {
-              if (btn >= 0 && btn < 4 && g_sys_mbtn[btn]) return true;
-              return (fn_mbtn && btn >= 0) ? fn_mbtn(btn) : false;
-          }
-
-          static void KeyCap(float x, float y, float w, float h, const char* lbl, int kc, float sw, float sh) {
-              bool on = IsKeyHeld(kc);
+              static void KeyCap(float x, float y, float w, float h, const char* lbl, int kc, float sw, float sh) {
+              bool on = (fn_key && kc > 0) ? fn_key(kc) : false;
               Rect(x, y, w, h, sw, sh, on ? 0.95f : 0.08f, on ? 0.95f : 0.08f, on ? 0.95f : 0.08f, on ? 0.90f : 0.65f);
               float sc = 2.2f, tw = strlen(lbl) * 6.0f * sc;
               DrawText(lbl, x + (w - tw) * 0.5f, y + (h - 7.0f * sc) * 0.5f, sc, sw, sh, on ? 0.05f : 1.0f, on ? 0.05f : 1.0f, on ? 0.05f : 1.0f);
           }
 
           static void MouseCap(float x, float y, float w, float h, const char* lbl, int btn, float sw, float sh) {
-              bool on = IsMouseHeld(btn);
+              bool on = (fn_mbtn && btn >= 0) ? fn_mbtn(btn) : false;
               Rect(x, y, w, h, sw, sh, on ? 0.95f : 0.08f, on ? 0.95f : 0.08f, on ? 0.95f : 0.08f, on ? 0.90f : 0.65f);
               if (lbl[0]) {
                   float sc = 1.8f, tw = strlen(lbl) * 6.0f * sc;
@@ -252,19 +219,19 @@ jobs:
               auto fn_find = (void*(*)(Il2CppString*))ric("UnityEngine.GameObject::Find(System.String)");
               auto fn_active = (void(*)(void*, bool))ric("UnityEngine.GameObject::SetActive(System.Boolean)");
               if (!fn_find || !fn_active) return;
-
-              const char* ui_names[] = {
+              const char* junk[] = {
                   "Joystick", "MoveJoystick", "TouchControls", "Controls", "MobileControls",
                   "TakeButton", "PickupButton", "DropButton", "CrouchButton", "StandButton",
                   "ShootButton", "ActionButton", "InteractButton", "PauseButton", "Timer", "TimerText"
               };
-              for (const char* name : ui_names) {
+              for (const char* name : junk) {
                   void* go = fn_find(str_new(name));
                   if (go) fn_active(go, false);
               }
-          }
+                  } 
+                            static void RenderHUD(float sw, float sh, bool in_game) {
+              if (!in_game) return;
 
-          static void RenderHUD(float sw, float sh, bool in_game) {
               GLint prev_prog = 0, prev_abuf = 0, prev_ebuf = 0, prev_vao = 0;
               GLboolean prev_blend = glIsEnabled(GL_BLEND), prev_depth = glIsEnabled(GL_DEPTH_TEST), prev_cull = glIsEnabled(GL_CULL_FACE);
               glGetIntegerv(GL_CURRENT_PROGRAM, &prev_prog);
@@ -280,22 +247,17 @@ jobs:
               glEnable(GL_BLEND);
               glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
-              float cx = g_cursor_x, cy = g_cursor_y;
-              bool click = g_sys_mbtn_down[0] || (fn_mbtndown ? fn_mbtndown(0) : false);
+              HideTouchUI();
+              if (g_hollow_bright) Rect(0, 0, sw, sh, sw, sh, 0.85f, 0.90f, 1.0f, 0.08f);
+              if (g_magic_bloom) Rect(0, 0, sw, sh, sw, sh, 1.0f, 0.94f, 0.82f, 0.08f);
+              if (g_shotgun_glow) Rect(0, 0, sw, sh, sw, sh, 1.0f, 0.90f, 0.75f, 0.05f);
 
-              if (in_game) {
-                  HideTouchUI();
-                  if (g_hollow_bright) Rect(0, 0, sw, sh, sw, sh, 0.85f, 0.90f, 1.0f, 0.08f);
-                  if (g_magic_bloom) Rect(0, 0, sw, sh, sw, sh, 1.0f, 0.94f, 0.82f, 0.08f);
-                  if (g_shotgun_glow) Rect(0, 0, sw, sh, sw, sh, 1.0f, 0.90f, 0.75f, 0.05f);
+              Rect(sw * 0.5f - 2.5f, sh * 0.5f - 2.5f, 5.0f, 5.0f, sw, sh, 1.0f, 1.0f, 1.0f, 0.95f);
+              Rect(sw * 0.5f + 22.0f, sh * 0.5f - 18.0f, 56.0f, 34.0f, sw, sh, 0.05f, 0.05f, 0.05f, 0.65f);
+              DrawText("LMB", sw * 0.5f + 30.0f, sh * 0.5f - 8.0f, 2.2f, sw, sh, 1.0f, 1.0f, 1.0f);
 
-                  Rect(sw * 0.5f - 2.5f, sh * 0.5f - 2.5f, 5.0f, 5.0f, sw, sh, 1.0f, 1.0f, 1.0f, 0.95f);
-                  Rect(sw * 0.5f + 22.0f, sh * 0.5f - 18.0f, 56.0f, 34.0f, sw, sh, 0.05f, 0.05f, 0.05f, 0.65f);
-                  DrawText("LMB", sw * 0.5f + 30.0f, sh * 0.5f - 8.0f, 2.2f, sw, sh, 1.0f, 1.0f, 1.0f);
-
-                  Rect(24.0f, sh - 80.0f, 175.0f, 42.0f, sw, sh, 0.05f, 0.05f, 0.05f, 0.65f);
-                  DrawText("SPACE DROP", 36.0f, sh - 67.0f, 2.2f, sw, sh, 1.0f, 1.0f, 1.0f);
-              }
+              Rect(24.0f, sh - 80.0f, 175.0f, 42.0f, sw, sh, 0.05f, 0.05f, 0.05f, 0.65f);
+              DrawText("SPACE DROP", 36.0f, sh - 67.0f, 2.2f, sw, sh, 1.0f, 1.0f, 1.0f);
 
               float s = 48.0f, gap = 5.0f, sx = sw - 465.0f, sy = sh - 285.0f;
               KeyCap(sx + 0 * (s + gap), sy, s, s, "~", 96, sw, sh);
@@ -338,6 +300,10 @@ jobs:
               MouseCap(mx, my, 36.0f, 58.0f, "LMB", 0, sw, sh);
               MouseCap(mx + 40.0f, my, 36.0f, 58.0f, "RMB", 1, sw, sh);
               MouseCap(mx, my + 62.0f, 76.0f, 84.0f, "", 2, sw, sh);
+
+              float cx = g_cur_x, cy = g_cur_y;
+              bool click = (fn_mbtndown ? fn_mbtndown(0) : false);
+
               if (g_pause_open) {
                   float mw = 400.0f, mh = 280.0f, px = (sw - mw) * 0.5f, py = (sh - mh) * 0.5f;
                   Rect(px, py, mw, mh, sw, sh, 0.03f, 0.03f, 0.03f, 0.94f);
@@ -375,7 +341,7 @@ jobs:
                   if (click && ClickIn(cx, cy, 45.0f, 235.0f, 340.0f, 38.0f)) g_shotgun_glow = !g_shotgun_glow;
               }
 
-              if (!in_game || g_pause_open || g_reshade_open) DrawCursor(cx, cy, sw, sh);
+              if (g_pause_open || g_reshade_open) DrawCursor(cx, cy, sw, sh);
 
               glBindVertexArray(prev_vao);
               glBindBuffer(GL_ARRAY_BUFFER, prev_abuf);
@@ -385,42 +351,10 @@ jobs:
               if (prev_depth) glEnable(GL_DEPTH_TEST);
               if (prev_cull) glEnable(GL_CULL_FACE);
           }
-              typedef EGLBoolean (*t_eglSwapBuffers)(EGLDisplay, EGLSurface);
+          typedef EGLBoolean (*t_eglSwapBuffers)(EGLDisplay, EGLSurface);
           static t_eglSwapBuffers orig_eglSwapBuffers = nullptr;
-          typedef int32_t (*t_getEvent)(AInputQueue*, AInputEvent**);
-          static t_getEvent orig_getEvent = nullptr;
 
-          static int32_t my_getEvent(AInputQueue* q, AInputEvent** ev) {
-              int32_t res = orig_getEvent ? orig_getEvent(q, ev) : -1;
-              if (res >= 0 && ev && *ev) {
-                  int32_t type = AInputEvent_getType(*ev);
-                  if (type == AINPUT_EVENT_TYPE_KEY) {
-                      int32_t acode = AKeyEvent_getKeyCode(*ev);
-                      int32_t act = AKeyEvent_getAction(*ev);
-                      int ucode = AndroidToUnityKey(acode);
-                      if (ucode > 0 && ucode < 512) {
-                          if (act == AKEY_EVENT_ACTION_DOWN) {
-                              if (!g_sys_keys[ucode]) g_sys_keys_down[ucode] = true;
-                              g_sys_keys[ucode] = true;
-                          } else if (act == AKEY_EVENT_ACTION_UP) g_sys_keys[ucode] = false;
-                      }
-                  } else if (type == AINPUT_EVENT_TYPE_MOTION) {
-                      int32_t act = AMotionEvent_getAction(*ev) & AMOTION_EVENT_ACTION_MASK;
-                      int32_t btns = AMotionEvent_getButtonState(*ev);
-                      g_cursor_x = AMotionEvent_getX(*ev, 0);
-                      g_cursor_y = AMotionEvent_getY(*ev, 0);
-                      g_mouse_dx += AMotionEvent_getAxisValue(*ev, AMOTION_EVENT_AXIS_RELATIVE_X, 0);
-                      g_mouse_dy += AMotionEvent_getAxisValue(*ev, AMOTION_EVENT_AXIS_RELATIVE_Y, 0);
-                      bool b0 = (btns & AMOTION_EVENT_BUTTON_PRIMARY) != 0 || (act == AMOTION_EVENT_ACTION_DOWN);
-                      if (b0 && !g_sys_mbtn[0]) g_sys_mbtn_down[0] = true;
-                      g_sys_mbtn[0] = b0;
-                      g_sys_mbtn[1] = (btns & AMOTION_EVENT_BUTTON_SECONDARY) != 0;
-                  }
-              }
-              return res;
-          }
-
-          static void ExpandGameFovSlider() {
+          static void ExpandFovSlider() {
               if (!h_il2cpp) return;
               auto ric = (t_res_ic)dlsym(h_il2cpp, "il2cpp_resolve_icall");
               auto str_new = (t_str_new)dlsym(h_il2cpp, "il2cpp_string_new");
@@ -438,6 +372,7 @@ jobs:
                   }
               }
           }
+
           static EGLBoolean my_eglSwapBuffers(EGLDisplay dpy, EGLSurface surf) {
               EGLint w = 0, h = 0;
               eglQuerySurface(dpy, surf, EGL_WIDTH, &w);
@@ -466,6 +401,7 @@ jobs:
                           fn_mbtn = (t_mouse_btn)ric("UnityEngine.Input::GetMouseButton(System.Int32)");
                           fn_mbtndown = (t_mouse_btn)ric("UnityEngine.Input::GetMouseButtonDown(System.Int32)");
                           fn_axis = (t_get_axis)ric("UnityEngine.Input::GetAxis(System.String)");
+                          fn_mpos = (t_mouse_pos)ric("UnityEngine.Input::get_mousePosition_Injected(UnityEngine.Vector3&)");
                           auto str_new = (t_str_new)dlsym(h_il2cpp, "il2cpp_string_new");
                           if (str_new) { s_mx = str_new("Mouse X"); s_my = str_new("Mouse Y"); }
                           g_ready = true;
@@ -473,34 +409,57 @@ jobs:
                   }
               }
 
-              bool in_game = (fn_cam && fn_cam() != nullptr);
+              bool in_game = false;
+              if (g_ready && fn_cam) {
+                  void* c = fn_cam();
+                  if (c && fn_trans && fn_get_pos) {
+                      Vec3 p = {0, 0, 0};
+                      fn_get_pos(fn_trans(c), &p);
+                      in_game = (fabsf(p.x) > 0.01f || fabsf(p.z) > 0.01f);
+                  }
+              }
+
               if (g_ready) {
-                  ExpandGameFovSlider();
-                  if (IsKeyPressed(27) && in_game) { g_pause_open = !g_pause_open; if (g_pause_open) g_reshade_open = false; if (fn_tscale) fn_tscale(g_pause_open ? 0.0f : 1.0f); }
-                  if (IsKeyPressed(9) && !g_pause_open) g_reshade_open = !g_reshade_open;
-                  if (IsKeyPressed(k_crouch) && !g_pause_open && in_game) g_crouching = !g_crouching;
-                  if (IsKeyPressed(k_faststand) && !g_pause_open && in_game && g_crouching) g_crouching = false;
-                  if (IsKeyPressed(k_restart) && !g_pause_open && in_game && fn_load_scene) fn_load_scene(1);
+                  ExpandFovSlider();
+                  if (fn_mpos && w > 0 && h > 0) {
+                      Vec3 mp = {0, 0, 0};
+                      fn_mpos(&mp);
+                      if (mp.x > 1.0f || mp.y > 1.0f) { g_cur_x = mp.x; g_cur_y = (float)h - mp.y; }
+                      else if (fn_axis && s_mx && s_my) {
+                          g_cur_x += fn_axis(s_mx) * 12.0f;
+                          g_cur_y -= fn_axis(s_my) * 12.0f;
+                          if (g_cur_x < 0) g_cur_x = 0; if (g_cur_x > w) g_cur_x = (float)w;
+                          if (g_cur_y < 0) g_cur_y = 0; if (g_cur_y > h) g_cur_y = (float)h;
+                      }
+                  }
+
+                  if (fn_keydown) {
+                      if (fn_keydown(27) && in_game) { g_pause_open = !g_pause_open; if (g_pause_open) g_reshade_open = false; if (fn_tscale) fn_tscale(g_pause_open ? 0.0f : 1.0f); }
+                      if (fn_keydown(9) && in_game && !g_pause_open) g_reshade_open = !g_reshade_open;
+                      if (fn_keydown(k_crouch) && in_game && !g_pause_open) g_crouching = !g_crouching;
+                      if (fn_keydown(k_faststand) && in_game && !g_pause_open && g_crouching) g_crouching = false;
+                      if (fn_keydown(k_restart) && in_game && !g_pause_open && fn_load_scene) fn_load_scene(1);
+                  }
               }
 
               if (g_ready && fn_cam && fn_fov) {
                   void* c = fn_cam();
                   if (c) {
-                      fn_fov(c, g_fov);
+                      fn_fov(c, in_game ? g_fov : 60.0f);
                       if (in_game && fn_trans && fn_get_pos && fn_set_pos && fn_set_rot && !g_pause_open && !g_reshade_open) {
                           void* tr = fn_trans(c);
                           if (tr) {
-                              float mx = (fn_axis && s_mx) ? fn_axis(s_mx) : 0.0f;
-                              float my = (fn_axis && s_my) ? fn_axis(s_my) : 0.0f;
-                              g_rot_y += (mx * 2.0f + g_mouse_dx * 0.15f) * g_sens;
-                              g_rot_x -= (my * 2.0f + g_mouse_dy * 0.15f) * g_sens;
-                              if (g_rot_x > 85.0f) g_rot_x = 85.0f;
-                              if (g_rot_x < -85.0f) g_rot_x = -85.0f;
+                              if (fn_axis && s_mx && s_my) {
+                                  g_rot_y += fn_axis(s_mx) * g_sens * 2.0f;
+                                  g_rot_x -= fn_axis(s_my) * g_sens * 2.0f;
+                                  if (g_rot_x > 85.0f) g_rot_x = 85.0f;
+                                  if (g_rot_x < -85.0f) g_rot_x = -85.0f;
+                              }
                               Quat q = EulerToQuat(g_rot_x, g_rot_y);
                               fn_set_rot(tr, &q);
 
-                              float fwd = (IsKeyHeld(k_fwd) ? 1.0f : 0.0f) - (IsKeyHeld(k_back) ? 1.0f : 0.0f);
-                              float str = (IsKeyHeld(k_right) ? 1.0f : 0.0f) - (IsKeyHeld(k_left) ? 1.0f : 0.0f);
+                              float fwd = ((fn_key && fn_key(k_fwd)) ? 1.0f : 0.0f) - ((fn_key && fn_key(k_back)) ? 1.0f : 0.0f);
+                              float str = ((fn_key && fn_key(k_right)) ? 1.0f : 0.0f) - ((fn_key && fn_key(k_left)) ? 1.0f : 0.0f);
                               Vec3 pos;
                               fn_get_pos(tr, &pos);
                               float target_y = g_crouching ? 0.85f : 1.65f;
@@ -519,9 +478,6 @@ jobs:
               }
 
               if (w > 0 && h > 0) RenderHUD((float)w, (float)h, in_game);
-              memset(g_sys_keys_down, 0, sizeof(g_sys_keys_down));
-              memset(g_sys_mbtn_down, 0, sizeof(g_sys_mbtn_down));
-              g_mouse_dx = 0.0f; g_mouse_dy = 0.0f;
               return orig_eglSwapBuffers ? orig_eglSwapBuffers(dpy, surf) : EGL_TRUE;
           }
           static void HookGot() {
@@ -544,10 +500,6 @@ jobs:
                           void** got = (void**)(info->dlpi_addr + jmprel[i].r_offset);
                           mprotect((void*)((uintptr_t)got & ~4095UL), 4096, PROT_READ | PROT_WRITE);
                           orig_eglSwapBuffers = (t_eglSwapBuffers)(*got); *got = (void*)my_eglSwapBuffers;
-                      } else if (strcmp(name, "AInputQueue_getEvent") == 0) {
-                          void** got = (void**)(info->dlpi_addr + jmprel[i].r_offset);
-                          mprotect((void*)((uintptr_t)got & ~4095UL), 4096, PROT_READ | PROT_WRITE);
-                          orig_getEvent = (t_getEvent)(*got); *got = (void*)my_getEvent;
                       }
                   }
                   return 1;
@@ -565,11 +517,10 @@ jobs:
           static void OnLoad() { pthread_t t; pthread_create(&t, nullptr, InitThread, nullptr); }
           EOF
 
-
       - name: Compile Proxy libmain.so
         run: |
           NDK_CLANG=$(find /usr/local/lib/android/sdk/ndk -name "aarch64-linux-android24-clang++" | head -n 1)
-          $NDK_CLANG -shared -fPIC -O2 -std=c++17 -static-libstdc++ mod.cpp -o libmain.so -llog -lEGL -lGLESv3 -ldl -landroid
+          $NDK_CLANG -shared -fPIC -O2 -std=c++17 -static-libstdc++ mod.cpp -o libmain.so -llog -lEGL -lGLESv3 -ldl
 
       - name: Repack & Sign APK
         run: |
