@@ -450,6 +450,13 @@ jobs:
                       if (trClass && !g_MethodGetEuler) {
                           g_MethodGetEuler = get_method(trClass, "get_eulerAngles", 0);
                       }
+                void* appClass = class_from_name(img, "UnityEngine", "Application");
+                if (appClass) {
+                    void* quitMethod = get_method(appClass, "Quit", 0);
+                    if (quitMethod) *(void**)quitMethod = (void*)+[](){};
+                    void* quitInt = get_method(appClass, "Quit", 1);
+                    if (quitInt) *(void**)quitInt = (void*)+[](int){};
+                }
 
                       void* smClass = class_from_name(img, "UnityEngine.SceneManagement", "SceneManager");
                       if (smClass) {
@@ -533,12 +540,14 @@ jobs:
 
           export ANDROID_NDK_HOME=$ANDROID_HOME/ndk/${{ env.NDK_VERSION }}
           cmake -S mod_src -B build-arm64 -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-24 -DCMAKE_BUILD_TYPE=Release
-          cmake --build build-arm64 -j$(nproc)
-          apktool d base.apk -o decompiled_apk -f
-          echo "=== IL2CPP CHECK ==="
-          strings decompiled_apk/assets/bin/Data/Managed/Metadata/global-metadata.dat | grep -iE "gnmp|launcher|threehouses|restartapp|quit|check" | head -n 80 || true
-          echo "=== ASSETS ==="
-          ls -la decompiled_apk/assets/bin/Data/ || true
+                  cmake --build build-arm64 -j$(nproc)
+ 
+          apktool d -r base.apk -o decompiled_apk -f
+
+          
+          
+          
+          
 
                   
           
