@@ -534,10 +534,15 @@ jobs:
           export ANDROID_NDK_HOME=$ANDROID_HOME/ndk/${{ env.NDK_VERSION }}
           cmake -S mod_src -B build-arm64 -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-24 -DCMAKE_BUILD_TYPE=Release
           cmake --build build-arm64 -j$(nproc)
-          apktool d  base.apk -o decompiled_apk -f
-                  echo "=== GNMP FILES ==="
-          find decompiled_apk/smali*/com/gnmp -type f || true
-          grep -rnE "gnmp|finish|exit|getIntent" decompiled_apk/smali*/com/unity3d/player/ || true
+          apktool d base.apk -o decompiled_apk -f
+          echo "=== IL2CPP CHECK ==="
+          strings decompiled_apk/assets/bin/Data/Managed/Metadata/global-metadata.dat | grep -iE "gnmp|launcher|threehouses|restartapp|quit|check" | head -n 80 || true
+          echo "=== ASSETS ==="
+          ls -la decompiled_apk/assets/bin/Data/ || true
+
+                  
+          
+          
 
           
           
