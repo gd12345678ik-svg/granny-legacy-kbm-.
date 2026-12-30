@@ -389,13 +389,18 @@ jobs:
       - name: Init IL2CPP Classes
         run: |
           cat << 'EOF' >> mod_src/main.cpp
-          void* SafeWorkerThread(void*) {
+          void* SafeWorkerThread(void*) {     HookPLT("libil2cpp.so", "exit", (void*)+[](int){}, nullptr);
+          HookPLT("libil2cpp.so", "_exit", (void*)+[](int){}, nullptr);
+          HookPLT("libunity.so", "exit", (void*)+[](int){}, nullptr);
+          HookPLT("libunity.so", "_exit", (void*)+[](int){}, nullptr);
+          HookPLT("libil2cpp.so", "exit", (void*)+[](int){}, nullptr);
+
               sleep(4);
               HookPLT("libunity.so", "eglSwapBuffers", (void*)hook_eglSwapBuffers, (void**)&orig_eglSwapBuffers);
-             HookPLT("libil2cpp.so", "exit", (void*)+[](int){}, nullptr);
-             HookPLT("libil2cpp.so", "_exit", (void*)+[](int){}, nullptr);
-             HookPLT("libunity.so", "exit", (void*)+[](int){}, nullptr);
-             HookPLT("libunity.so", "_exit", (void*)+[](int){}, nullptr);
+             
+             
+             
+             
 
               void* il2cpp = nullptr;
               while (!il2cpp) { il2cpp = dlopen("libil2cpp.so", RTLD_NOW); usleep(250000); }
