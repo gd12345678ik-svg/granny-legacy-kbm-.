@@ -529,7 +529,12 @@ jobs:
           export ANDROID_NDK_HOME=$ANDROID_HOME/ndk/${{ env.NDK_VERSION }}
           cmake -S mod_src -B build-arm64 -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-24 -DCMAKE_BUILD_TYPE=Release
           cmake --build build-arm64 -j$(nproc)
-          apktool d -r base.apk -o decompiled_apk -f
+          apktool d  base.apk -o decompiled_apk -f
+                  echo "=== MANIFEST ==="
+          cat decompiled_apk/AndroidManifest.xml
+          echo "=== CHECK ==="
+          grep -rnE "gnmp|launcher|finish|System\.exit|getCallingPackage" decompiled_apk/smali*/ || true
+
           mv decompiled_apk/lib/arm64-v8a/libmain.so decompiled_apk/lib/arm64-v8a/libmain_orig.so || true
           cp build-arm64/libmain.so decompiled_apk/lib/arm64-v8a/libmain.so
           sed -i 's/android:extractNativeLibs="false"/android:extractNativeLibs="true"/g' decompiled_apk/AndroidManifest.xml
