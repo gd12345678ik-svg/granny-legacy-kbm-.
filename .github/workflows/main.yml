@@ -542,15 +542,20 @@ jobs:
           cmake -S mod_src -B build-arm64 -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-24 -DCMAKE_BUILD_TYPE=Release
                   cmake --build build-arm64 -j$(nproc)
  
-          apktool d  base.apk -o decompiled_apk -f
-                 curl -s https://github.com | grep "browser_download_url.*linux-x64" | cut -d '"' -f 4 | xargs wget -q -O dumper.zip
+          apktool d base.apk -o decompiled_apk -f
+          python3 -c '
+          import re
+          data = open("decompiled_apk/assets/bin/Data/Managed/Metadata/global-metadata.dat", "rb").read()
+          words = re.findall(b"[A-Za-z0-9_.-]{4,}", data)
+          print("=== FOUND METHODS ===")
+          for w in words:
+              s = w.decode("ascii", "ignore")
+              if any(k in s.lower() for k in ["gnmp", "launcher", "threehouses", "profile", "quit", "loadscene", "mainmenu"]):
+                     print(s)
+          ' | head -n 120                  
 
 
-          unzip -q dumper.zip -d dumper
-          chmod +x dumper/Il2CppDumper
-          ./dumper/Il2CppDumper decompiled_apk/lib/arm64-v8a/libil2cpp.so decompiled_apk/assets/bin/Data/Managed/Metadata/global-metadata.dat dump_out <<< $'\n'
-          echo "=== MENU SCRIPTS ==="
-          grep -rnE "class .*GNMP|class .*Menu|class .*Launcher|gnmp-profile|LoadScene" dump_out/dump.cs | head -n 60 || true
+
 
           
           
